@@ -1,0 +1,15 @@
+{
+  "name": "java-springboot-learning",
+  "version": "1.0.0",
+  "private": true,
+  "description": "面向前端开发者的 Java + Spring Boot 业务系统开发学习路径",
+  "type": "module",
+  "scripts": {
+    "docs:dev": "vitepress dev --host",
+    "docs:build": "vitepress build",
+    "docs:preview": "vitepress preview --host"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}

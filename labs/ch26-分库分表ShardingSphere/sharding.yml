@@ -1,0 +1,9 @@
+rules:
+  sharding:
+    tables:
+      order:
+        actualDataNodes: ds.order_$->{0..15}
+        tableStrategy:
+          standard:
+            shardingColumn: user_id
+            shardingAlgorithmName: mod16
