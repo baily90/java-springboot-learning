@@ -27,6 +27,18 @@ npm install
 npm run docs:dev
 ```
 
+## 主线项目
+
+教程用两个主线项目贯穿：
+
+- **用户管理系统**（第 2-4 章）：从搭骨架 → 接数据库 → 加缓存/鉴权/分页/定时任务，长成一个完整业务系统。
+- **电商订单系统**（第 6 章）：从单体拆微服务，用业务场景讲透每个分布式组件。
+
 ## labs 说明
 
-`labs/` 是文档之外的独立代码目录。Java 语言部分（第 1-5 章）用单文件，可直接 `java Main.java` 运行（需 JDK 21）；Spring Boot 及之后用 Maven 项目。
+`labs/` 是文档之外的独立代码目录，两类：
+
+- **Java 语言部分（第 1-5 章）**：单文件，直接 `java Main.java` 运行（需 JDK 21）。
+- **`user-management-system/`**：主线项目「用户管理系统」的**完整可运行 Maven 项目**，覆盖第 2-4 章全部代码（三层架构、MyBatis-Plus、Redis、JWT 鉴权、分页、Excel、定时任务、AOP 操作日志）。
+
+运行：先 `mysql -u root < schema.sql` 建库建表，改 application.yml 里的 MySQL 密码，再用 IDEA 打开项目启动（需本地装 MySQL + Redis）。

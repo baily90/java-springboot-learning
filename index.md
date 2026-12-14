@@ -24,8 +24,8 @@ features:
     details: Stage 1 从「用户管理后台」单体起步；Stage 2 升级成「电商订单系统」微服务。每章一块肉，最后是完整系统。
   - title: 行业主流 + 最新
     details: Spring Boot 3.x + Java 21、Nacos、Sentinel、Seata、ShardingSphere、RocketMQ——只学 2025 还在用的，已死组件全部标红跳过。
-  - title: 每章配可运行代码
-    details: labs/ 里有每章的可运行示例，Java 语言部分单文件直接跑，Spring Boot 部分给完整脚手架。
+  - title: 事无巨细 + 可运行代码
+    details: 每节都是「场景引入 → 手把手实操 → 运行验证 → 常见坑」的实操手册；labs/ 里还有一个完整可跑的「用户管理系统」Maven 项目。
 ---
 
 ## 怎么学
