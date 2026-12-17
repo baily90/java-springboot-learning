@@ -25,15 +25,15 @@ export default defineConfig({
     ]
   },
   {
-    "text": "01 · Java 语言（前端 TS 类比）",
+    "text": "01 · Java 语言",
     "collapsed": false,
     "items": [
       {
-        "text": "01 · 从一个 NestJS 项目说起",
+        "text": "01 · Java 语言入门",
         "link": "/01-Java语言/01-从一个NestJS项目说起"
       },
       {
-        "text": "02 · Java 语法速查（TS 对照）",
+        "text": "02 · Java 语法速查",
         "link": "/01-Java语言/02-Java语法速查"
       },
       {
@@ -45,13 +45,13 @@ export default defineConfig({
         "link": "/01-Java语言/04-集合与Stream"
       },
       {
-        "text": "05 · 注解 @：Java 的装饰器",
+        "text": "05 · 注解 @",
         "link": "/01-Java语言/05-注解"
       }
     ]
   },
   {
-    "text": "02 · Spring Boot 核心（NestJS 类比）",
+    "text": "02 · Spring Boot 核心",
     "collapsed": false,
     "items": [
       {
@@ -127,7 +127,7 @@ export default defineConfig({
     ]
   },
   {
-    "text": "06 · 微服务架构（业务场景类比）",
+    "text": "06 · 微服务架构",
     "collapsed": false,
     "items": [
       {

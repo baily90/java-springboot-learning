@@ -1,203 +1,160 @@
 # 第11章：MySQL 与数据库设计
 
-> 从这一章起进入数据层。用户系统要真正存数据，第一件事是建数据库、建表、让 Spring 连上 MySQL。
-
 ## 场景引入
 
-前面用户系统的数据是「内存版」假数据，重启就没了。现在要：
+电商的用户表越建越乱：一个表塞了几十个字段，有的字段存 JSON 字符串、有的存逗号分隔的 ID，查个数据要各种 LIKE 模糊匹配，慢得要死，还改不动。
 
-- 装一个 MySQL
-- 建一个 user 表
-- 让 Spring Boot 连上它
-
-这一节先搞定「数据库 + 表 + 连接」，下一节再用 MyBatis-Plus 做真正的增删改查。
-
-## 前置准备：装 MySQL
-
-macOS 用 Homebrew 装：
-
-```bash
-brew install mysql
-brew services start mysql   # 启动 MySQL 服务（开机自启）
-mysql -u root               # 登录（默认 root 无密码）
-```
-
-Windows 去 mysql.com 下载安装包。装好后用 MySQL Workbench 或命令行操作。
+数据库不是"能存就行"。表怎么拆、索引怎么建、事务怎么隔离，决定了你的系统能不能扛住量、改不改得动。这一章讲数据库设计的**开发实战要点**：范式、索引、事务隔离。
 
 ## 核心概念
 
-### 数据库、表、字段、行
+### 一句话说清它解决什么问题
 
-| 概念 | 说明 | 前端类比 |
-|---|---|---|
-| 数据库（database） | 一组表的集合 | 一个项目 |
-| 表（table） | 存一类数据的结构 | 一个 TS 接口 |
-| 字段（column） | 表的一列 | 接口的一个属性 |
-| 行（row） | 一条记录 | 一个对象实例 |
+**数据库设计解决"数据怎么组织、怎么快速查、怎么保证一致性"的问题——这是所有业务的地基，错了后面全错。**
 
-### 主键、索引、时间字段
+### 通俗理解
 
-- **主键（PRIMARY KEY）**：每行唯一标识，通常用自增 id
-- **索引（INDEX）**：加速查询的字段，查得多就加索引
-- **时间字段**：created_at / updated_at，业务系统标配
-- **逻辑删除**：deleted 标记，删除改标记不真删
+数据库就像仓库：表 = 货架分区，索引 = 货架上的标签（快速定位），事务 = 记账规则（要么全记要么不记）。货架乱摆（表设计烂）、没标签（没索引）、记账乱（没事务），仓库再大也废。
 
-## 手把手实操
+### 深入原理（机制级）
 
-### 第 1 步：建数据库和表
+#### 1. 三大范式：怎么拆表
 
-登录 MySQL 执行：
+| 范式 | 要求 | 反例 |
+|------|------|------|
+| **第一范式** | 字段不可再分（不存 JSON/逗号分隔） | 一个字段存 `1,2,3` |
+| **第二范式** | 非主键字段完全依赖主键 | 订单表里存了"用户姓名"（应只存 userId） |
+| **第三范式** | 非主键字段不依赖其他非主键字段 | 表里存了"分类名"又存"分类描述"（冗余） |
 
-```sql
--- 建库
-CREATE DATABASE user_system DEFAULT CHARACTER SET utf8mb4;
-USE user_system;
+核心：**一个字段只表达一件事，一张表只描述一个实体**。违反范式的代价是"数据冗余 + 改一处要改多处 + 可能不一致"。
 
--- 建 user 表
-CREATE TABLE user (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT,   -- 主键，自增
-    name VARCHAR(50) NOT NULL,              -- 姓名，非空
-    age INT DEFAULT 0,                      -- 年龄
-    email VARCHAR(100),                     -- 邮箱
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,   -- 创建时间
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, -- 更新时间
-    deleted TINYINT DEFAULT 0,              -- 逻辑删除：0 未删，1 已删
-    INDEX idx_name (name)                   -- 给 name 加索引
-);
-```
+> 注意：实际开发中不是死守范式——为了查询性能，有时**故意冗余**（反范式）。比如订单表里存了"下单时的商品名快照"，就是为了不改动历史订单。**范式是原则，不是教条。**
 
-字段设计要点：
+#### 2. 索引：为什么快，怎么建
 
-- 主键 id 自增，每张表都有
-- name 加索引（因为要按名字搜索）
-- created_at / updated_at 业务系统标配
-- deleted 逻辑删除标记
-
-### 第 2 步：Spring 连 MySQL
-
-pom.xml 加两个依赖：
-
-```xml
-<dependency>
-    <groupId>com.mysql</groupId>
-    <artifactId>mysql-connector-j</artifactId>
-    <scope>runtime</scope>
-</dependency>
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-jdbc</artifactId>
-</dependency>
-```
-
-application.yml 加数据源配置：
-
-```yaml
-spring:
-  datasource:
-    url: jdbc:mysql://localhost:3306/user_system?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
-    username: root
-    password: ""          # 你的 MySQL 密码，没设就空
-    driver-class-name: com.mysql.cj.jdbc.Driver
-```
-
-> url 里的参数：useUnicode + characterEncoding=utf8 防中文乱码，serverTimezone 指定时区（国内用 Asia/Shanghai）。
-
-## 运行验证
-
-启动 Spring Boot，如果不报错（能连上数据库），说明连接成功。可以临时在 Service 里用 JdbcTemplate 查一下验证：
-
-```java
-@Service
-public class DbCheckService {
-    private final JdbcTemplate jdbcTemplate;
-    public DbCheckService(JdbcTemplate jdbcTemplate) { this.jdbcTemplate = jdbcTemplate; }
-
-    public int countUsers() {
-        return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM user", Integer.class);
-    }
-}
-```
-
-能查到数字，说明「Spring → MySQL → 表」链路全通。
-
-## 深入原理
-
-### 索引为什么快
-
-没索引时，查 name=张三 要全表扫描（一行行看）。加了索引，MySQL 用 B+ 树结构，能快速定位，复杂度从 O(n) 降到 O(log n)。
-
-代价：索引会占空间，且写入（增删改）时要同时维护索引，会慢一点点。所以「查得多才加索引，别每列都加」。
-
-### 事务：ACID
-
-事务保证「一组操作要么全成功、要么全失败」。面试必考的 ACID：
-
-| 特性 | 含义 |
-|---|---|
-| 原子性（Atomicity） | 一组操作不可分割 |
-| 一致性（Consistency） | 事务前后数据都符合规则 |
-| 隔离性（Isolation） | 并发事务互不干扰 |
-| 持久性（Durability） | 提交后永久保存 |
-
-业务里「转账」「下单扣库存」必须靠事务保证。
-
-### 常用 SQL 速查
+索引的本质是 **B+ 树**——把数据按某个字段排好序，查的时候不是全表扫，而是"二分查找"。
 
 ```sql
--- 增
-INSERT INTO user(name, age, email) VALUES("牛马", 30, "a@b.com");
-
--- 查
-SELECT * FROM user WHERE age > 18;
-SELECT id, name FROM user WHERE name = "牛马" LIMIT 10;
-
--- 改
-UPDATE user SET age = 31 WHERE id = 1;
-
--- 删（物理删除，一般不这么干，用逻辑删除）
-DELETE FROM user WHERE id = 1;
-
--- 逻辑删除（推荐）
-UPDATE user SET deleted = 1 WHERE id = 1;
+CREATE INDEX idx_user_email ON user(email);
 ```
 
-## 常见坑与报错
+关键机制：没索引时，查一条要全表扫（100 万条数据扫 100 万次）；有索引时，B+ 树高度只有 3-4 层，3-4 次磁盘 IO 就定位到。
 
-### 坑 1：连接失败 Access denied for user
+**索引失效的经典场景（开发必踩）：**
 
-用户名或密码错。确认 application.yml 里的 username/password 和 MySQL 实际一致。
+| 场景 | 为什么失效 |
+|------|-----------|
+| `WHERE name LIKE '%张%'` | 前导 % 无法用索引 |
+| `WHERE YEAR(create_time) = 2026` | 对字段用函数，索引失效 |
+| `WHERE phone = 13800138000`（phone 是字符串） | 隐式类型转换，索引失效 |
+| 联合索引 `(a, b)` 只查 `b` | 违反最左前缀原则 |
 
-### 坑 2：中文乱码
+**最左前缀原则**：联合索引 `(a, b, c)` 只对 `a`、`a,b`、`a,b,c` 生效，单独查 `b` 或 `c` 用不上。
 
-url 里没加 characterEncoding=utf8，或建库时字符集不是 utf8mb4。
+#### 3. 事务隔离级别
 
-### 坑 3：时区错误 server time zone value
+事务有四个隔离级别，从松到严：
 
-url 里没加 serverTimezone=Asia/Shanghai。
+| 隔离级别 | 解决 | 问题 |
+|---------|------|------|
+| READ UNCOMMITTED | 无 | 脏读 |
+| READ COMMITTED | 脏读 | 不可重复读 |
+| **REPEATABLE READ**（MySQL 默认） | 脏读、不可重复读 | 幻读（MVCC 基本解决） |
+| SERIALIZABLE | 全部 | 性能差 |
 
-### 坑 4：表名和关键字冲突
+关键机制：**MySQL 默认 REPEATABLE READ**，靠 **MVCC**（多版本并发控制）实现——读操作读的是"快照"，不阻塞写，所以大部分场景不会出现幻读。你不需要记每个细节，但要懂：
 
-user 在 MySQL 里不算保留字，但有些表名（如 order）是关键字。建表时加反引号 `order`，或换个表名。
+- **脏读**：读到别人"没提交"的数据（回滚了就白读）。
+- **不可重复读**：同一事务里，两次读同一行，结果不一样（别人改了）。
+- **幻读**：同一事务里，两次查询，行数不一样（别人插了数据）。
+
+### 行业最佳实践怎么用
+
+- **金额用 `DECIMAL`，绝不用 `FLOAT/DOUBLE`**（浮点数精度丢失，钱会算错）。
+- **主键用自增 bigint 或雪花 ID**，不用业务字段做主键。
+- **建索引对准"查询条件"**，但别建太多（索引也要占空间、拖慢写入）。
+- **慢查询先 `EXPLAIN`**，看有没有走索引、有没有全表扫。
+
+## 概念辨析
+
+| 易混点 | 区别 |
+|--------|------|
+| **范式 vs 反范式** | 范式减少冗余；反范式为性能故意冗余（如订单存商品快照）。 |
+| **主键 vs 唯一索引** | 主键唯一且非空、一张表一个；唯一索引可多个、允许一个 NULL。 |
+| **脏读 vs 幻读** | 脏读=读到未提交数据；幻读=两次查行数不同。 |
 
 ## 灵魂拷问
 
-1. 主键、索引分别干嘛？什么时候加索引？
-2. 为什么要有 created_at / updated_at？
-3. 逻辑删除和物理删除的区别？为什么业务系统用逻辑删除？
-4. 事务的 ACID 是哪四个？什么场景必须用事务？
-5. 索引有什么代价？
+**Q1：为什么金额不能用 FLOAT？**
+
+因为浮点数是二进制近似，`0.1 + 0.2 != 0.3`。金额用 FLOAT，一分一厘都会算错。**金额、库存这些"精确值"必须用 DECIMAL。**
+
+**Q2：索引建得越多越好吗？**
+
+不是。索引是"用空间和写入速度换查询速度"——每个索引都要占存储，且每次 INSERT/UPDATE 都要维护索引。**索引建太多，写入变慢。只给"高频查询条件"建索引。**
+
+**Q3：为什么 LIKE '%张%' 用不上索引？**
+
+因为索引是"按顺序排好的树"，只能按前缀快速定位。前导 % 意味着"任意开头"，无法确定范围，只能全表扫。**能用 `LIKE '张%'` 就别用 `LIKE '%张%'`。**
+
+**Q4：为什么说"表设计错了，后面全错"？**
+
+因为表结构是地基，上面所有代码（Mapper、Service、Controller）都依赖它。表设计不合理（字段冗余、没有外键约束、类型选错），改表 = 改所有依赖它的代码 + 迁移数据。**数据库设计是"只能错一次"的决定。**
+
+## 最佳实践
+
+**DO ✅**
+
+- 金额 DECIMAL，主键自增 bigint。
+- 索引对准高频查询条件，慢查询 EXPLAIN。
+- 事务隔离用默认 REPEATABLE READ，懂 MVCC 即可。
+
+**DON'T ❌**
+
+- 不要金额用 FLOAT/DOUBLE。
+- 不要一个字段存 JSON/逗号分隔（该拆表拆表）。
+- 不要索引乱建（写慢）。
+
+## 代码实战
+
+电商商品表 + 索引设计：
+
+```sql
+CREATE TABLE product (
+    id          BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name        VARCHAR(100) NOT NULL,
+    price       DECIMAL(10, 2) NOT NULL,          -- 金额用 DECIMAL
+    category_id BIGINT NOT NULL,
+    status      TINYINT NOT NULL DEFAULT 0,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_category (category_id),               -- 按分类查，建索引
+    KEY idx_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+## 实操练习
+
+1. 给电商设计 user / product / order 三张表（注意范式、金额类型、索引）。
+2. 用 EXPLAIN 分析一个查询有没有走索引。
+
+**验收标准：**
+
+- [ ] 表符合三范式，金额字段是 DECIMAL
+- [ ] 高频查询条件有索引
+- [ ] 能说出 LIKE '%x%' 为什么用不上索引
+
+## 踩坑与排障
+
+**坑：接口慢，EXPLAIN 发现全表扫**
+
+- **症状**：数据量一大，某个查询从毫秒变秒级。
+- **根因**：查询条件没建索引，或索引失效（函数、前导 %、类型转换）。
+- **修复**：EXPLAIN 看执行计划，建索引或改写查询条件。
 
 ## 本章小结
 
-- 建表：主键 + 索引 + 时间字段 + 逻辑删除标记。
-- Spring 连 MySQL：加 mysql-connector-j 依赖 + datasource 配置。
-- 索引加速查询但有维护代价，查得多才加。
-- 事务保证一组操作原子性，ACID 是面试重点。
+- 三范式拆表，但为性能可反范式（快照）。
+- 索引是 B+ 树，对准查询条件建，注意失效场景。
+- 事务隔离默认 REPEATABLE READ + MVCC；金额用 DECIMAL。
 
-## 练习（配合 labs）
-
-跑 labs/ch11-MySQL与数据库设计/schema.sql，建库建表。
-
-练习：给 user 表加一个 phone 字段，并建唯一索引（一个手机号只能注册一次）。
-
-下一章 → [第 12 章：MyBatis-Plus](/03-数据层/02-MyBatis-Plus)
+**它在开发链上的位置**：数据库是"存储层"——表设计、索引、事务，决定了数据层的性能和一致性上限。

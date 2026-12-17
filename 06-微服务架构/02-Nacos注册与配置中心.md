@@ -1,124 +1,179 @@
 # 第20章：Nacos 注册与配置中心
 
-> **场景**：订单服务要调库存服务，但库存服务部署了 3 台机器、IP 还会变，订单服务怎么知道去哪调？答案是注册中心。
-
 ## 场景引入
 
-微服务拆开后，第一个问题：**服务之间怎么找到对方**。单体里调一个类直接注入就行，微服务里库存服务在 3 台机器上、IP 会变、可能重启，订单服务不能写死 IP。
+拆成微服务后，订单服务要调商品服务。问题来了：订单服务怎么知道商品服务在哪台机器、哪个端口？如果写死 IP，商品服务一扩容、一重启，IP 变了，订单服务全要改。
+
+Nacos 就是来解决这个的：**服务注册 + 服务发现**，外加**配置中心**（动态改配置不用重启）。这一章讲清注册中心和配置中心的机制。
 
 ## 核心概念
 
-### 注册中心：服务的「通讯录」
+### 一句话说清它解决什么问题
 
-Nacos 就是一份**动态通讯录**：
+**注册中心解决"服务之间怎么互相找到对方"；配置中心解决"配置怎么集中管理、动态刷新"。**
 
-```
-1. 库存服务启动时，向 Nacos 登记：我是 inventory-service，地址 10.0.1.2:8081
-2. 订单服务要调库存，问 Nacos：inventory-service 在哪？
-3. Nacos 返回所有存活的库存服务地址
-4. 订单服务挑一个调，库存挂了 Nacos 会把它从通讯录删掉
-```
+### 通俗理解
 
-所以服务之间**不用知道对方的 IP**，只认「服务名」，地址由 Nacos 动态维护。
+- 注册中心 = 公司前台的花名册：每个服务启动时去前台"登记"（我是商品服务，地址 192.168.1.5:8080），调用方去前台"查"（商品服务在哪）。
+- 配置中心 = 中央公告栏：配置集中放，改了大家实时看到，不用一个个通知。
 
-### 配置中心：配置集中管理
+### 深入原理（机制级）
 
-微服务有几十个服务，每个都有 application.yml，散落各处难管理。Nacos 配置中心把配置**集中存放、动态刷新**——改了配置不用重新部署。
+#### 1. 服务注册与发现
 
-## 前置准备：装 Nacos
-
-```bash
-# 下载 Nacos（或 Docker）
-docker run -d --name nacos -p 8848:8848 -e MODE=standalone nacos/nacos-server:v2.3.2
-# 访问 http://localhost:8848/nacos，默认账号密码 nacos/nacos
+```text
+商品服务启动 ──注册──> Nacos（记录：商品服务 → [192.168.1.5:8080, 192.168.1.6:8080]）
+                              ↑
+订单服务调商品 ──发现──> 查 Nacos，拿到商品服务所有实例地址，负载均衡选一个
 ```
 
-## 手把手实操
+关键机制：
 
-### 第 1 步：加依赖
+1. **注册**：服务启动时把自己的 IP + 端口报给 Nacos。
+2. **心跳**：服务每 5 秒发一次心跳，Nacos 超过 15 秒没收到心跳，就认为服务挂了，把它摘除。
+3. **发现**：调用方从 Nacos 拉取（或订阅）服务实例列表，负载均衡选一个调用。
 
-```xml
-<dependency>
-    <groupId>com.alibaba.cloud</groupId>
-    <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
-</dependency>
-```
+#### 2. 为什么不能硬编码 IP
 
-### 第 2 步：服务注册
+因为微服务是**动态的**：实例会扩缩容、会挂掉重启、IP 会变。硬编码 IP = 每次变化都改代码重新部署。**注册中心让"访问一个逻辑名字"，底层实例怎么变都透明。**
 
-启动类加 @EnableDiscoveryClient：
+#### 3. 配置中心：动态刷新
 
 ```java
-@SpringBootApplication
-@EnableDiscoveryClient     // 开启服务发现
-public class OrderApplication { ... }
+@RestController
+@RefreshScope   // 配置改了，这个 Bean 自动刷新
+public class ConfigController {
+    @Value("${my.config.timeout}")
+    private int timeout;
+}
 ```
 
-application.yml 配置：
+关键机制：配置放 Nacos，服务监听配置变化，`@RefreshScope` 的 Bean 在配置变更时自动刷新。**改配置不用重启、不用重新部署。**
+
+#### 4. 代码接入
+
+```yaml
+# application.yml
+spring:
+  application:
+    name: product-service          # 服务名（注册和发现的标识）
+  cloud:
+    nacos:
+      discovery:
+        server-addr: localhost:8848
+      config:
+        server-addr: localhost:8848
+```
+
+```java
+// 服务调用方：用服务名调用，不写 IP
+@FeignClient(name = "product-service")   // 服务名，不是 IP
+public interface ProductClient {
+    @GetMapping("/products/{id}")
+    Product getProduct(@PathVariable("id") Long id);
+}
+```
+
+关键机制：`@FeignClient(name = "product-service")` 里写的是**服务名**，不是 IP。OpenFeign 会去 Nacos 查"product-service"的实例列表，负载均衡选一个调用。**这就是"服务发现"落地到代码的样子。**
+
+### 行业最佳实践怎么用
+
+- **服务之间永远用服务名调用，不写 IP**（这是注册中心存在的意义）。
+- **注册中心要配健康检查**，挂了自动摘除，不往坏实例打流量。
+- **配置中心存"需要动态改"的配置**（开关、阈值），别存密钥（密钥走 KMS）。
+- **Nacos 是国产主流，替代 Eureka/Consul**——Spring Cloud Alibaba 生态。
+
+## 概念辨析
+
+| 易混点 | 区别 |
+|--------|------|
+| **注册中心 vs 配置中心** | 注册中心管"服务在哪"；配置中心管"配置是什么"。Nacos 两者都做。 |
+| **服务注册 vs 服务发现** | 注册=服务上报自己；发现=调用方查地址。 |
+| **Nacos vs Eureka** | Nacos 国产、功能全（注册+配置）；Eureka 只有注册，已停止维护。 |
+
+## 灵魂拷问
+
+**Q1：为什么服务之间不能硬编码 IP？**
+
+因为微服务是动态的——实例扩缩容、挂掉重启、IP 会变。硬编码 IP，每次变化都改代码重部署。**注册中心让"访问服务名"，底层实例怎么变都透明。**
+
+**Q2：Nacos 怎么知道一个服务"挂了"？**
+
+靠**心跳**：服务每 5 秒发心跳，Nacos 超过 15 秒没收到，就判定服务不健康，把它从实例列表摘除。**心跳是"服务还活着吗"的检测机制。**
+
+**Q3：为什么配置中心能"改配置不用重启"？**
+
+因为服务订阅了配置，Nacos 检测到配置变化后，推送通知给服务，`@RefreshScope` 的 Bean 自动重建。**配置中心 = 配置的"订阅-推送"机制。**
+
+**Q4：Nacos 挂了，服务之间还能调吗？**
+
+能（通常）。因为调用方本地缓存了服务实例列表，即使 Nacos 短暂不可用，也能用缓存的列表调用。但新实例的注册/摘除会延迟。**注册中心要集群部署，保证高可用。**
+
+## 最佳实践
+
+**DO ✅**
+
+- 服务间用服务名调用，不写 IP。
+- Nacos 集群部署（高可用），配健康检查。
+- 需要动态改的配置放配置中心。
+
+**DON'T ❌**
+
+- 不要硬编码 IP/端口。
+- 不要把密钥放配置中心（走 KMS）。
+- 不要单机 Nacos 跑生产（挂了就是单点）。
+
+## 代码实战
+
+商品服务接入 Nacos（注册 + 配置）：
 
 ```yaml
 spring:
   application:
-    name: order-service        # 服务名（通讯录里的名字）
+    name: product-service
   cloud:
     nacos:
-      server-addr: localhost:8848   # Nacos 地址
+      discovery:
+        server-addr: localhost:8848
+      config:
+        server-addr: localhost:8848
+        file-extension: yaml
 ```
 
-### 第 3 步：验证
-
-启动服务后，去 Nacos 控制台「服务列表」能看到 order-service 注册进去了。
-
-## 深入原理
-
-### 服务发现流程
-
-```
-服务启动 → 注册到 Nacos（服务名 + IP:端口）
-        → 定期心跳（证明自己活着）
-调用方   → 从 Nacos 拉取服务地址列表
-        → 负载均衡选一个 → 调用
-        → 服务挂了，Nacos 剔除，调用方更新列表
+```java
+// 启动类加 @EnableDiscoveryClient
+@SpringBootApplication
+@EnableDiscoveryClient
+public class ProductApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(ProductApplication.class, args);
+    }
+}
 ```
 
-### Nacos 同时是注册中心 + 配置中心
+## 实操练习
 
-一个 Nacos 干两件事：服务发现（注册中心）+ 配置管理（配置中心）。这也是它相对 Eureka（只做注册）的优势。
+1. 启动 Nacos，把商品服务注册进去。
+2. 订单服务通过服务名调商品服务（不写 IP）。
 
-## 常见坑与报错
+**验收标准：**
 
-### 坑 1：服务注册不上，Nacos 控制台看不到
+- [ ] Nacos 控制台能看到商品服务已注册
+- [ ] 订单服务用服务名（@FeignClient）能调到商品服务
+- [ ] 能说清心跳、服务发现、动态刷新的机制
 
-检查 server-addr 对不对、Nacos 起没起、服务名配没配（spring.application.name）。
+## 踩坑与排障
 
-### 坑 2：调用报 No instances available
+**坑：服务调不通，报"找不到服务"**
 
-目标服务没注册，或服务名写错。去 Nacos 控制台确认服务名和实例。
-
-### 坑 3：Nacos 端口 8848 被占
-
-换端口，或确认没有别的进程占用 8848。
-
-### 坑 4：注册中心挂了怎么办
-
-注册中心（Nacos）是高可用部署（集群），单机挂了会影响新服务注册，但已建立的调用通常能继续（本地缓存了服务列表）。生产要 Nacos 集群。
-
-## 灵魂拷问
-
-1. 注册中心解决什么问题？对照「通讯录」怎么理解？
-2. 服务之间调用来用什么名字？还是 IP？
-3. 服务挂了，Nacos 会怎样？
-4. 配置中心比「每个服务自己的 yml」好在哪？
-5. 为什么说 Nacos 一鱼两吃（注册 + 配置）？
+- **症状**：订单服务调商品服务报错，提示服务不存在。
+- **根因**：商品服务没注册到 Nacos（没加 @EnableDiscoveryClient 或 server-addr 配错），或服务名不一致。
+- **修复**：核对服务名一致、Nacos 地址正确、@EnableDiscoveryClient 已加。
 
 ## 本章小结
 
-- Nacos 注册中心 = 服务通讯录，服务按名字互相发现。
-- Nacos 配置中心 = 配置集中管理 + 动态刷新。
-- 服务注册 @EnableDiscoveryClient + application.yml 配置。
+- 注册中心解决"服务怎么找到对方"：注册 + 心跳 + 发现。
+- 配置中心解决"配置集中管理、动态刷新"。
+- 服务间用服务名调用，不写 IP；Nacos 是国产主流（注册 + 配置一体）。
 
-## 练习
-
-跑一个 Spring Boot 服务，注册到本地 Nacos，去控制台看服务列表。
-
-下一章 → [第 21 章：Gateway 网关](/06-微服务架构/03-Gateway网关)
+**它在开发链上的位置**：Nacos 是微服务的"电话簿 + 公告栏"——没有它，服务之间就是"失联"状态。

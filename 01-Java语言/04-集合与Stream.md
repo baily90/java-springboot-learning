@@ -1,177 +1,154 @@
 # 第4章：集合与 Stream
 
-> Java 的数组是定长的、原始的类型。真正常用的是集合框架（List/Map/Set）+ Stream——后者就是你的 map/filter/reduce 链。
-
 ## 场景引入
 
-前面用数组存数据，但数组定长、不能动态增删。真实项目里用 List、Map、Set，配合 Stream 做数据变换。这一章把这套用 TS 对照讲透。
+你要存一堆用户，遍历、过滤、分组、统计。用 List 还是 Set？ArrayList 还是 LinkedList？为什么 Stream 的链式调用能"一鼓作气"处理百万数据不卡？
 
-## 核心概念 + 手把手实操
+这一章讲清集合的**底层结构**（为什么选它），以及 Stream 的**惰性求值**机制——这是 Java 里最常用的两样工具。
 
-### 集合：对照 Array / Object / Set
+## 核心概念
 
-| TS | Java | 说明 |
-|---|---|---|
-| Array | List（ArrayList） | 动态数组 |
-| Object / Map | Map（HashMap） | 键值对 |
-| Set | Set（HashSet） | 去重 |
+### 一句话说清它解决什么问题
 
-```java
-import java.util.*;
+**集合解决"批量数据的存储和操作"；Stream 解决"数据的链式处理（过滤、映射、分组、统计）"。**
 
-List<String> list = new ArrayList<>();   // 对照 []
-list.add("a");
-list.add("b");
-list.get(0);            // 对照 arr[0]
-list.size();            // 对照 arr.length
+### 通俗理解
 
-Map<String, Integer> map = new HashMap<>();  // 对照 {}
-map.put("a", 1);
-map.get("a");          // 对照 obj['a']
-map.getOrDefault("x", 0);  // 对照 obj.x ?? 0
+- 集合 = 各种"容器"：List 是有序列表、Set 是无序去重、Map 是键值对。
+- Stream = 流水线：数据从一头流进去，经过过滤、加工、统计，从另一头流出结果。
 
-Set<String> set = new HashSet<>();   // 去重
-```
+### 深入原理（机制级）
 
-### Stream：就是 map/filter/reduce
+#### 1. ArrayList vs LinkedList（底层结构决定性能）
 
-```ts
-// TS
-const r = nums.filter(x => x > 2).map(x => x * 2);
-```
+| | ArrayList | LinkedList |
+|--|----------|------------|
+| 底层 | 数组 | 双向链表 |
+| 随机访问（get(i)） | O(1)，快 | O(n)，慢 |
+| 头尾增删 | 慢（要移动元素） | 快 |
+| 适用 | 读多写少 | 频繁增删 |
+
+关键机制：**ArrayList 底层是数组**，按索引访问 O(1)（直接算地址）；LinkedList 底层是链表，按索引访问要从头遍历 O(n)。**绝大多数场景用 ArrayList**——因为"按索引读"比"头尾增删"更常见。
+
+#### 2. HashMap 底层
 
 ```java
-// Java Stream
-import java.util.stream.Collectors;
-
-List<Integer> r = nums.stream()
-    .filter(x -> x > 2)
-    .map(x -> x * 2)
-    .collect(Collectors.toList());   // 最后 collect 收回来
+Map<String, User> map = new HashMap<>();
+map.put("user:1", user);      // 按 key 哈希，定位桶，存入
+User u = map.get("user:1");   // 按 key 哈希，定位桶，取出 O(1)
 ```
 
-| TS 数组方法 | Java Stream |
-|---|---|
-| .filter(p) | .filter(x -> p) |
-| .map(f) | .map(x -> f) |
-| .reduce(acc, f) | .reduce(acc, (a, b) -> f) |
-| .forEach(f) | .forEach(x -> f) |
-| .some(p) | .anyMatch(x -> p) |
-| 链式直接得结果 | 链式后要 .collect() 收回 |
+关键机制：**HashMap 靠 hashCode 定位桶**（O(1) 查找）。这就是第 2 章讲的"重写 equals 必须重写 hashCode"的原因——hashCode 决定放哪个桶，hashCode 不一致就定位错桶、找不到。
 
-### Lambda：就是箭头函数
-
-```ts
-const double = (x) => x * 2;
-```
+#### 3. Stream：惰性求值
 
 ```java
-// Java Lambda
-Function<Integer, Integer> double_ = x -> x * 2;
-// 或直接内联：list.stream().map(x -> x * 2)
+List<User> adults = users.stream()
+    .filter(u -> u.getAge() >= 18)          // 中间操作：惰性，不立即执行
+    .sorted(Comparator.comparing(User::getAge))
+    .collect(Collectors.toList());          // 终止操作：触发执行
 ```
 
-## 运行验证
+关键机制：**Stream 分"中间操作"和"终止操作"**：
+
+- **中间操作**（`filter`、`map`、`sorted`）：**惰性**，不立即执行，只记录"要做什么"。
+- **终止操作**（`collect`、`forEach`、`count`）：**触发执行**，一次性把流水线跑完。
+
+**没有终止操作，中间操作根本不执行**（这就是"惰性"）。好处是：数据可以"边流边处理"，不用一次性全部载入内存，百万数据也能高效处理。
 
 ```java
-import java.util.*;
-import java.util.stream.Collectors;
+// 常用操作
+users.stream().filter(u -> u.getAge() > 18)       // 过滤
+              .map(User::getName)                  // 映射（只取名字）
+              .distinct()                          // 去重
+              .collect(Collectors.toList());       // 收集成 List
 
-public class Main {
-    public static void main(String[] args) {
-        List<String> list = new ArrayList<>();
-        list.add("a"); list.add("b"); list.add("c");
-        System.out.println("list: " + list + " 长度 " + list.size());
-
-        Map<String, Integer> map = new HashMap<>();
-        map.put("a", 1);
-        System.out.println("map: " + map.getOrDefault("x", 0));
-
-        List<Integer> nums = List.of(1, 2, 3, 4, 5);
-        List<Integer> r = nums.stream()
-                .filter(x -> x > 2)
-                .map(x -> x * 2)
-                .collect(Collectors.toList());
-        System.out.println("stream: " + r);
-    }
-}
+users.stream().collect(Collectors.groupingBy(User::getRole));  // 按角色分组
 ```
 
-```bash
-java Main.java
-# list: [a, b, c] 长度 3
-# map: 0
-# stream: [6, 8, 10]
-```
+### 行业最佳实践怎么用
 
-## 深入原理
+- **默认 ArrayList**（读多写少），别无脑用 LinkedList。
+- **Stream 处理集合**（过滤/映射/分组/统计），别写一堆 for 循环 + if。
+- **理解惰性求值**：中间操作不触发执行，终止操作才触发。
+- **大集合用 Stream 流式处理**（边流边处理，不一次载入内存）。
 
-### 为什么 Stream 最后要 collect
+## 概念辨析
 
-Stream 是「惰性」的——filter/map 这些操作不会立即执行，只是「声明了要做什么」。直到调用 collect（终止操作），才真正执行整条链。这跟 TS 链式「立即执行」不一样。
-
-### 集合实现类怎么选
-
-| 接口 | 常用实现 | 场景 |
-|---|---|---|
-| List | ArrayList | 默认，随机访问快 |
-| List | LinkedList | 频繁头尾增删 |
-| Map | HashMap | 默认 |
-| Set | HashSet | 去重 |
-
-### List.of 的坑
-
-`List.of(1, 2, 3)` 返回的是**不可变**列表，不能 add/remove。要可变列表用 `new ArrayList<>()`。
-
-## 常见坑与报错
-
-### 坑 1：Stream 链式完忘了 collect
-
-```java
-List<Integer> r = nums.stream().filter(x -> x > 2);  // 错！返回 Stream 不是 List
-```
-
-filter/map 返回的是 Stream，要 collect 才得到 List。
-
-### 坑 2：List.of 后 add 报错
-
-```java
-List.of(1, 2).add(3);  // 错！UnsupportedOperationException，不可变
-```
-
-### 坑 3：遍历时删除元素
-
-```java
-for (String s : list) {
-    if (s.equals("a")) list.remove(s);  // 错！ConcurrentModificationException
-}
-```
-
-遍历时删元素要用迭代器或 removeIf：`list.removeIf(s -> s.equals("a"))`。
-
-### 坑 4：HashMap 取不存在的 key 返回 null
-
-`map.get("x")` 不存在返回 null，后续操作可能空指针。用 `getOrDefault` 或先 `containsKey` 判断。
+| 易混点 | 区别 |
+|--------|------|
+| **List vs Set vs Map** | List 有序可重复；Set 无序去重；Map 键值对。 |
+| **ArrayList vs LinkedList** | ArrayList 数组（随机访问快）；LinkedList 链表（增删快）。 |
+| **中间操作 vs 终止操作** | 中间操作惰性（不执行）；终止操作触发（执行）。 |
 
 ## 灵魂拷问
 
-1. 动态数组用 List 还是数组？
-2. Stream 链最后为什么要 collect？
-3. Lambda 对照 TS 的什么？
-4. map.getOrDefault 对照 JS 的什么？
-5. List.of 和 new ArrayList 的区别？
+**Q1：为什么 ArrayList 随机访问快，LinkedList 慢？**
+
+因为 ArrayList 底层是数组，按索引直接算内存地址，O(1)；LinkedList 底层是链表，按索引要从头遍历到那个位置，O(n)。**底层结构决定操作复杂度，选集合 = 选合适的底层结构。**
+
+**Q2：Stream 的"惰性求值"有什么好处？**
+
+好处是**性能**：中间操作只是"记录"，不真的遍历数据。到终止操作才一次性流水线处理，数据"边流边处理"，避免每个中间操作都遍历一遍数据。**惰性 = 一次遍历完成所有操作。**
+
+**Q3：为什么说"没有终止操作，Stream 不执行"？**
+
+因为中间操作是惰性的，只记录"要做什么"，不真的执行。只有遇到终止操作（collect/forEach），流水线才被触发。**这是 Stream 的一个经典坑：写了 filter 但忘了 collect，啥也没发生。**
+
+## 最佳实践
+
+**DO ✅**
+
+- 默认 ArrayList；Stream 处理集合。
+- 用 groupingBy/map/filter 代替手写 for 循环。
+
+**DON'T ❌**
+
+- 不要无脑用 LinkedList（随机访问慢）。
+- 不要写了中间操作忘了终止操作（不执行）。
+
+## 代码实战
+
+电商：用 Stream 统计商品。
+
+```java
+// 过滤 + 映射 + 分组
+List<Product> products = productMapper.selectList(null);
+
+// 价格 > 100 的商品名
+List<String> names = products.stream()
+    .filter(p -> p.getPrice().compareTo(new BigDecimal("100")) > 0)
+    .map(Product::getName)
+    .collect(Collectors.toList());
+
+// 按分类分组
+Map<Long, List<Product>> byCategory = products.stream()
+    .collect(Collectors.groupingBy(Product::getCategoryId));
+```
+
+## 实操练习
+
+1. 用 Stream 实现：过滤 + 映射 + 分组 + 统计。
+2. 写一个只有中间操作没有终止操作的 Stream，观察"不执行"。
+
+**验收标准：**
+
+- [ ] 会用 filter/map/groupingBy 处理集合
+- [ ] 能说清 ArrayList/LinkedList 底层区别和选择
+- [ ] 能说清 Stream 惰性求值（中间操作 vs 终止操作）
+
+## 踩坑与排障
+
+**坑：Stream 只写了中间操作，没写终止操作**
+
+- **症状**：写了 filter/map，但结果没变（没执行）。
+- **根因**：中间操作惰性，没有终止操作不触发执行。
+- **修复**：结尾加 collect/forEach 等终止操作。
 
 ## 本章小结
 
-- List/Map/Set 对照 Array/Object/Set，用 ArrayList/HashMap/HashSet。
-- Stream 就是 map/filter/reduce 链，最后 collect 收回。
-- Lambda 就是箭头函数，写在函数式接口的位置。
-- Stream 是惰性的，终止操作才执行。
+- 集合底层结构决定性能：ArrayList 数组（读快）、HashMap 哈希（O(1)）。
+- Stream 惰性求值：中间操作不执行，终止操作触发，一次遍历完成。
+- 用 Stream 代替 for 循环 + if。
 
-## 练习（配合 labs）
-
-跑 labs/ch04-集合与Stream/Main.java。
-
-练习：给一个 List，用 Stream 完成「过滤偶数 → 平方 → 求和」。
-
-下一章 → [第 5 章：注解 @](/01-Java语言/05-注解)
+**它在学习链上的位置**：集合和 Stream 是"数据操作"的核心——你每天处理列表、分组、统计，都靠它们。

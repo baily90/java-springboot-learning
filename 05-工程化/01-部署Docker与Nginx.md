@@ -1,149 +1,147 @@
 # 第17章：部署：Docker 与 Nginx
 
-> 接活要能交付上线。Java 部署比前端更简单：打包成一个 jar，丢到服务器跑。这一章把打包、Docker、Nginx 讲透。
-
 ## 场景引入
 
-用户管理系统写完了，现在要部署到服务器让用户访问。三件事：
+代码写完了，本地跑得好好的，一上服务器就"我本地明明没问题"——JDK 版本不对、依赖没装、环境变量没配、进程挂了没人拉起。
 
-- 把项目打包成一个能跑的 jar
-- 用 Docker 容器化（可选，但更规范）
-- 用 Nginx 做反向代理（前后端同域名）
+部署不是"传上去跑一下"，而是**让应用在目标环境可靠、可重复地运行**。这一章讲 Docker 容器化和 Nginx 反向代理。
 
 ## 核心概念
 
-### 打包：一个 fat jar
+### 一句话说清它解决什么问题
 
-Java 部署的产物是 **fat jar**——一个包含「你的代码 + 所有依赖 + 内嵌 Tomcat」的大 jar，自带服务器，跑起来就是服务。
+**Docker 解决"环境不一致"（我本地没问题）；Nginx 解决"统一入口 + 负载均衡 + 静态资源"。**
 
-对照前端：`npm run build` 产出 dist，Java 的 `mvn package` 产出一个能自己跑起来的 jar。
+### 通俗理解
 
-### Docker 多阶段构建
+- Docker = 标准集装箱：把应用 + 依赖 + 运行环境打包，任何地方跑出来都一样。
+- Nginx = 前台 + 分流：统一入口，把请求分给后端多个实例，还能直接托管前端静态文件。
 
-构建阶段（装依赖打包）和运行阶段（只留产物）分离，最终镜像小、安全。
+### 深入原理（机制级）
 
-### Nginx 反向代理
-
-前端静态文件 + 后端 8080 用一个域名对外，Nginx 分流。
-
-## 手把手实操
-
-### 第 1 步：打包 jar
-
-```bash
-mvn package                 # 打包
-ls target/                  # 得到 user-management-system-0.0.1-SNAPSHOT.jar
-java -jar target/user-management-system-0.0.1-SNAPSHOT.jar   # 直接跑
-```
-
-### 第 2 步：写 Dockerfile
+#### 1. 多阶段构建 Dockerfile
 
 ```dockerfile
-# 多阶段构建：构建阶段用 Maven 打包
-FROM maven:3.9-eclipse-temurin-21 AS build
+# 阶段 1：构建（用 Maven 打包）
+FROM maven:3.9 AS build
 WORKDIR /app
-COPY pom.xml .
-RUN mvn dependency:go-offline
-COPY src ./src
+COPY . .
 RUN mvn package -DskipTests
 
-# 运行阶段：只留 jar + JRE
-FROM eclipse-temurin:21-jre
+# 阶段 2：运行（只留 jar）
+FROM openjdk:17-jre
 WORKDIR /app
-COPY --from=build /app/target/*.jar app.jar
+COPY --from=build /app/target/mall.jar app.jar
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]
 ```
 
-```bash
-docker build -t user-system .
-docker run -d -p 8080:8080 user-system
-```
+关键机制：**多阶段构建**让最终镜像只含运行时需要的东西（jar + JRE），不含源码和 Maven——镜像小、攻击面小。
 
-### 第 3 步：Nginx 反向代理
-
-前端（静态文件）+ 后端（8080）用一个域名对外：
+#### 2. Nginx 反向代理
 
 ```nginx
 server {
     listen 80;
-    server_name example.com;
 
-    # 前端静态文件
+    # 前端静态资源
     location / {
-        root /var/www/html;
+        root /usr/share/nginx/html;
+        try_files $uri /index.html;
     }
 
-    # /api 转发到后端 8080
+    # 后端 API 反向代理
     location /api/ {
-        proxy_pass http://127.0.0.1:8080/;
+        proxy_pass http://mall-server:8080/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
     }
 }
 ```
 
-> 心智模型：Nginx = 门卫。前端请求直接给静态文件，/api 开头的转发给 Java 后端。
+关键机制：**反向代理 = 前端请求 Nginx，Nginx 转发给后端**。好处：① 统一入口（前端不用管后端地址）；② 负载均衡（Nginx 能把请求分给多个后端实例）；③ 静态资源（前端文件直接由 Nginx 托管，不占后端资源）。
 
-## 运行验证
+#### 3. 部署流程
 
-```bash
-# 打包后本地验证
-java -jar target/*.jar
-# 看到 "Started UserSystemApplication" 说明成功
-
-curl http://localhost:8080/users
+```text
+本地 push 代码 → CI 构建（测试 → 打包镜像）→ 推镜像仓库 → 服务器拉镜像 → 启动容器
 ```
 
-## 深入原理
+关键机制：**CI/CD 让部署可重复、可回滚**——测试不绿不部署，出问题一键回滚。手动部署依赖人记步骤，是事故来源。
 
-### 为什么 fat jar 能自己跑
+### 行业最佳实践怎么用
 
-fat jar 里打进了内嵌 Tomcat，所以不需要单独部署 Tomcat 服务器。`java -jar` 一跑，8080 端口就有服务了。这是 Spring Boot 相对老 Java 最大的简化。
+- **多阶段构建 + 非 root 用户**，减小镜像和攻击面。
+- **配置走环境变量**，密钥绝不进镜像。
+- **CI 测试 + 构建 + 部署自动化**，手动部署是事故来源。
+- **Nginx 统一入口 + 反向代理 + 静态资源**，后端不暴露公网。
 
-### 多阶段构建的价值
+## 概念辨析
 
-单阶段 Dockerfile 会把 Maven、源码、依赖全打进镜像（几百 MB）。多阶段「构建完只拷 jar」到干净的 JRE 镜像，体积从几百 MB 降到一两百 MB，且没有构建工具的攻击面。
-
-### 非 root 运行
-
-容器默认 root 运行，被攻破就是最高权限。生产要加 `USER` 非 root 用户，最小权限。
-
-## 常见坑与报错
-
-### 坑 1：mvn package 报测试失败
-
-打包时跑测试，测试挂了就失败。临时跳过：`mvn package -DskipTests`。
-
-### 坑 2：jar 跑起来端口被占用
-
-8080 被占，改 `--server.port=8081` 覆盖端口。
-
-### 坑 3：Docker 构建慢
-
-每次构建都重新下依赖。用 `RUN mvn dependency:go-offline` 分层缓存依赖。
-
-### 坑 4：Nginx 反代后接口路径不对
-
-`location /api/` 的 `proxy_pass` 结尾有没有 `/` 会影响路径拼接，要仔细核对转发规则。
+| 易混点 | 区别 |
+|--------|------|
+| **反向代理 vs 正向代理** | 反向代理服务端统一入口；正向代理客户端统一出口。 |
+| **Docker vs 虚拟机** | Docker 共享宿主机内核、秒级启动；虚拟机独立 OS、隔离更彻底。 |
+| **多阶段构建 vs 单阶段** | 多阶段分离"构建"和"运行"，镜像更小。 |
 
 ## 灵魂拷问
 
-1. mvn package 产出什么？为什么不用单独部署 Tomcat？
-2. 多阶段构建的价值？
-3. Nginx 在这里扮演什么角色？
-4. 前后端同域名怎么分流？
-5. 容器为什么要非 root 运行？
+**Q1：为什么"我本地没问题"是部署最常见的坑？**
+
+因为本地和生产 JDK 版本、依赖、环境变量、系统库都可能不同。容器化把"环境"也打包，才让"本地没问题 = 生产没问题"接近成立。**环境不一致是部署问题第一来源。**
+
+**Q2：为什么要多阶段构建？**
+
+把"构建需要的"（源码、Maven）和"运行需要的"（jar、JRE）分开，最终镜像只留运行时需要的东西。**镜像更小、攻击面更小。**
+
+**Q3：为什么密钥不能进镜像？**
+
+镜像会被推送、拉取、扫描，一旦含密钥就等于泄露。**密钥只走运行时注入（环境变量/KMS），不进构建产物。**
+
+**Q4：Nginx 反向代理有什么好处？**
+
+统一入口（前端不用管后端地址）、负载均衡（多后端实例分流）、静态资源托管（前端文件不占后端）。**Nginx 是"流量入口"的标准组件。**
+
+## 最佳实践
+
+**DO ✅**
+
+- 多阶段构建 + 非 root 用户；配置走环境变量。
+- Nginx 统一入口 + 反向代理 + 静态资源。
+- CI 测试 + 构建 + 部署自动化。
+
+**DON'T ❌**
+
+- 不要密钥进镜像或 git。
+- 不要生产用 IDE 起服务（用构建产物 + java -jar）。
+- 不要跳过测试直接部署。
+
+## 代码实战
+
+电商部署：Dockerfile + docker-compose + Nginx（见上）。
+
+## 实操练习
+
+1. 写多阶段 Dockerfile，本地构建镜像跑起来。
+2. 配 Nginx 反向代理 + 前端静态资源托管。
+
+**验收标准：**
+
+- [ ] docker 构建镜像并运行，接口能访问
+- [ ] 最终镜像不含源码（多阶段构建生效）
+- [ ] 前端通过 Nginx 访问，API 通过 Nginx 反向代理到后端
+
+## 踩坑与排障
+
+**坑：容器启动就崩，报数据库连不上**
+
+- **症状**：容器启动后退出，日志连接数据库失败。
+- **根因**：应用启动时数据库还没就绪，depends_on 只保证启动顺序。
+- **修复**：数据库配 healthcheck，或应用侧重试/等待。
 
 ## 本章小结
 
-- mvn package 打成 fat jar，自带 Tomcat 直接跑。
-- Docker 多阶段构建，镜像小、安全。
-- Nginx 反代：静态文件 + /api 转发后端。
-- 生产注意非 root 运行、健康检查。
+- Docker 多阶段构建解决环境一致性；Nginx 统一入口 + 反向代理。
+- CI/CD 让部署可重复可回滚；密钥不进镜像。
 
-## 练习（配合 labs）
-
-labs/ch17-部署Docker与Nginx/ 里有 Dockerfile 和 nginx.conf。
-
-练习：把用户系统用 mvn package 打包，java -jar 跑起来验证。
-
-下一章 → [第 18 章：安全、性能与面试高频](/05-工程化/02-安全性能与面试)
+**它在开发链上的位置**：部署是"交付层"——容器化 + Nginx + CI/CD，决定代码怎么可靠地上线。

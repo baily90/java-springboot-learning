@@ -1,271 +1,228 @@
 # 第12章：MyBatis-Plus
 
-> 国内业务系统 90% 用 MyBatis-Plus 做 ORM。这一节把上一章的内存版 Mapper 换成 MyBatis-Plus 真实现，用户系统从此能真正增删改查。
-
 ## 场景引入
 
-上一节我们建了 MySQL 和 user 表，但 Service 里还在用 InMemoryUserMapper 假数据。现在要：
+用原生 MyBatis 写 CRUD：每个表都要手写 XML、手写 insert/select/update/delete 四条 SQL，十张表就是四十条 SQL，全是重复劳动。更烦的是，改个字段名，XML 里的 SQL 全要跟着改。
 
-- 引入 MyBatis-Plus
-- User 实体映射到 user 表
-- Mapper 继承 BaseMapper，获得免费 CRUD
-- 删掉内存版实现
+MyBatis-Plus 就是来消灭这些重复的：**单表 CRUD 不用写 SQL，复杂的查询用条件构造器拼**。这一章讲清 MyBatis 的机制，以及 MyBatis-Plus 怎么让你少写 90% 的代码。
 
-## 核心概念：ORM
+## 核心概念
 
-**ORM（Object-Relational Mapping）= 把数据库表映射成对象，用操作对象的方式操作数据库。**
+### 一句话说清它解决什么问题
 
-| Prisma（你熟） | MyBatis-Plus |
-|---|---|
-| model | Entity（@TableName） |
-| prisma.user.findMany() | userMapper.selectList(...) |
-| prisma.user.create() | userMapper.insert(...) |
-| prisma.user.update() | userMapper.updateById(...) |
-| prisma.user.delete() | userMapper.deleteById(...) |
+**MyBatis-Plus 解决"单表 CRUD 重复劳动"的问题——在 MyBatis 之上提供通用 CRUD 和条件构造器，让你不用写 SQL 也能查。**
 
-## 前置准备：加依赖
+### 通俗理解
 
-pom.xml 加（Spring Boot 3 用 boot3 版本的 starter）：
+MyBatis 是"手写 SQL 的精细工具"（想怎么写就怎么写，但要自己写）。MyBatis-Plus 是"在这工具上加了个自动挡"——单表增删改查它帮你写好了，你只管调用；真遇到复杂查询，还能切回手写 SQL。
 
-```xml
-<dependency>
-    <groupId>com.baomidou</groupId>
-    <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
-    <version>3.5.7</version>
-</dependency>
+### 深入原理（机制级）
+
+#### 1. MyBatis 的执行流程
+
+MyBatis 底层是 JDBC 的封装，一条查询要经过：
+
+```text
+SqlSession（会话）
+  → Executor（执行器：缓存、事务）
+      → StatementHandler（构造 SQL、设置参数）
+          → JDBC PreparedStatement（真正执行）
+              → ResultSetHandler（结果映射成对象）
 ```
 
-> 注意：是 mybatis-plus-spring-boot3-starter（不是 boot），Spring Boot 3 必须用这个。
+关键机制：MyBatis 的核心是 **"SQL 和对象的映射"**——你把 SQL 写在 XML 或注解里，MyBatis 负责"参数塞进去、结果映射出来"，你不用手写 JDBC 那套繁琐代码。
 
-## 手把手实操
+#### 2. MyBatis 的一级/二级缓存
 
-### 第 1 步：改造 Entity，映射到表
+| 缓存 | 作用域 | 默认 |
+|------|--------|------|
+| **一级缓存** | SqlSession 级（一次会话） | 默认开启 |
+| **二级缓存** | Mapper 级（跨会话） | 默认关闭，需配置 |
 
-```java
-package com.example.usermanage.entity;
+关键机制：一级缓存在**同一个 SqlSession** 内，查过的数据会缓存——所以同一个事务里两次查同一个 id，第二次不查库。但**缓存会带来脏读风险**（别的线程改了数据，你读到的是旧缓存），这也是为什么二级缓存默认关闭、生产慎用。
 
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
-import lombok.Data;
+#### 3. MyBatis-Plus 的通用 CRUD
 
-@Data
-@TableName("user")          // 映射到 user 表
-public class User {
-
-    @TableId(type = IdType.AUTO)   // 主键自增
-    private Long id;
-
-    private String name;
-    private Integer age;
-    private String email;
-}
-```
-
-> 字段名默认驼峰转下划线：createdAt → created_at。所以 Entity 字段和表列名能对上就不用额外注解。
-
-### 第 2 步：改造 Mapper，继承 BaseMapper
+MyBatis-Plus 提供 `BaseMapper`，单表 CRUD 全不用写：
 
 ```java
-package com.example.usermanage.mapper;
-
-import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.example.usermanage.entity.User;
-import org.apache.ibatis.annotations.Mapper;
-
 @Mapper
 public interface UserMapper extends BaseMapper<User> {
-    // 继承 BaseMapper，自动获得：insert/deleteById/updateById/selectById/selectList 等
-    // 一个 SQL 都不用写！
+    // 什么都不用写，就拥有了 insert/selectById/updateById/deleteById 等方法
 }
 ```
 
-### 第 3 步：删掉内存版实现
+```java
+// 使用
+userMapper.selectById(1L);                        // 按 id 查
+userMapper.selectList(null);                      // 查全部
+userMapper.insert(user);                          // 插入
+userMapper.updateById(user);                      // 按 id 更新
+```
 
-删掉 InMemoryUserMapper。因为现在 UserMapper 继承 BaseMapper，MyBatis-Plus 会自动生成它的实现类，Service 里注入 UserMapper 就能用了，**Service 一行不用改**——这就是上一章「面向接口编程」的好处。
+#### 4. 条件构造器 Wrapper
 
-### 第 4 步：启动类加扫描（可选）
-
-如果 Mapper 不在启动类同包下，需要在启动类加 @MapperScan：
+复杂查询用 `QueryWrapper` 或 `LambdaQueryWrapper`（类型安全）：
 
 ```java
-@SpringBootApplication
-@MapperScan("com.example.usermanage.mapper")   // 扫描 Mapper 接口
-public class UserSystemApplication { ... }
+// LambdaQueryWrapper：字段用方法引用，改字段名编译期就报错
+LambdaQueryWrapper<User> qw = new LambdaQueryWrapper<>();
+qw.eq(User::getStatus, 1)                 // status = 1
+  .like(User::getName, "张")              // name LIKE '%张%'
+  .gt(User::getAge, 18)                   // age > 18
+  .orderByDesc(User::getCreateTime);      // 按创建时间倒序
+
+List<User> users = userMapper.selectList(qw);
 ```
 
-（如果 Mapper 已经用了 @Mapper 注解，可以不加 @MapperScan）
+关键机制：`LambdaQueryWrapper` 用 **方法引用**（`User::getName`）而不是字符串字段名——这样**改字段名时编译期就报错**，不会出现"SQL 里字段名写错了运行时才炸"。
 
-### 第 5 步：Service 里用 CRUD
+#### 5. 分页插件
+
+MyBatis-Plus 的分页要配插件才能生效：
 
 ```java
-@Service
-public class UserService {
-    private final UserMapper userMapper;
-    public UserService(UserMapper userMapper) { this.userMapper = userMapper; }
-
-    public List<User> listUsers() {
-        return userMapper.selectList(null);   // 查全部（null = 无条件）
-    }
-
-    public User getUser(Long id) {
-        return userMapper.selectById(id);     // 按 id 查
-    }
-
-    public void createUser(User user) {
-        userMapper.insert(user);              // 插入
-    }
-
-    public void updateUser(User user) {
-        userMapper.updateById(user);          // 按 id 更新
-    }
-
-    public void deleteUser(Long id) {
-        userMapper.deleteById(id);            // 按 id 删除
-    }
-}
-```
-
-## 运行验证
-
-重启后访问：
-
-```bash
-curl http://localhost:8080/users
-# 输出：数据库里真实的 user 数据（如果有）
-```
-
-如果表里没数据，先手动插一条：
-
-```sql
-INSERT INTO user(name, age, email) VALUES("牛马", 30, "a@b.com");
-```
-
-再访问 /users 就能看到真数据了。
-
-## 深入原理
-
-### 条件构造器：LambdaQueryWrapper
-
-查全部用 selectList(null)，要按条件查就用条件构造器：
-
-```java
-// 查 name = 牛马 且 age > 18
-LambdaQueryWrapper<User> wrapper = new LambdaQueryWrapper<>();
-wrapper.eq(User::getName, "牛马")   // 等于
-       .gt(User::getAge, 18);      // 大于
-List<User> list = userMapper.selectList(wrapper);
-```
-
-常用条件方法：
-
-| 方法 | 含义 | SQL |
-|---|---|---|
-| eq | 等于 | = |
-| ne | 不等于 | != |
-| gt / ge | 大于 / 大于等于 | > / >= |
-| lt / le | 小于 / 小于等于 | < / <= |
-| like | 模糊匹配 | LIKE |
-| in | 在集合中 | IN |
-| orderByDesc | 降序排序 | ORDER BY ... DESC |
-
-> LambdaQueryWrapper 用 User::getName 这种「方法引用」指定字段，字段名写错了编译期就报错，比字符串安全。
-
-### 分页插件
-
-MyBatis-Plus 分页要配一个拦截器。建配置类：
-
-```java
-package com.example.usermanage.config;
-
-import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-
 @Configuration
 public class MybatisPlusConfig {
-
     @Bean
     public MybatisPlusInterceptor mybatisPlusInterceptor() {
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
-        interceptor.addInnerInterceptor(new PaginationInnerInterceptor());  // 分页插件
+        interceptor.addInnerInterceptor(new PaginationInnerInterceptor());
         return interceptor;
     }
 }
 ```
 
-然后分页查询：
-
 ```java
 Page<User> page = new Page<>(1, 10);      // 第 1 页，每页 10 条
 Page<User> result = userMapper.selectPage(page, null);
-result.getRecords();   // 当前页数据
-result.getTotal();     // 总条数
 ```
 
-### 逻辑删除
+### 行业最佳实践怎么用
 
-之前建表加了 deleted 字段。配合 @TableLogic 实现「删除改标记不真删」：
+- **单表 CRUD 用 BaseMapper，复杂查询才写 SQL**——别为了"显示技术"手写一堆单表 SQL。
+- **条件构造器用 LambdaQueryWrapper**（类型安全，改字段编译期报错）。
+- **二级缓存慎用**：缓存脏读风险大，生产通常靠 Redis 缓存而不是 MyBatis 二级缓存。
+- **分页记得配插件**，否则分页不生效。
 
-```java
-@TableLogic
-private Integer deleted;   // 加在 Entity 里
-```
+## 概念辨析
 
-这样 deleteById 实际执行的是 UPDATE ... SET deleted=1，不是真删。查询时自动过滤 deleted=1 的记录。
-
-### 复杂 SQL 怎么办
-
-BaseMapper 覆盖了单表 CRUD，但多表 JOIN、复杂报表用不了。这时用 @Select 注解写原生 SQL，或 XML 映射文件：
-
-```java
-@Mapper
-public interface UserMapper extends BaseMapper<User> {
-
-    @Select("SELECT * FROM user WHERE age > #{age}")
-    List<User> findByAgeGreaterThan(int age);   // 自定义 SQL
-}
-```
-
-## 常见坑与报错
-
-### 坑 1：表名找不到（Table user doesn't exist 或 Unknown column）
-
-Entity 没加 @TableName，或字段名和列名对不上。确认 @TableName 和驼峰映射。
-
-### 坑 2：分页不生效
-
-没配 PaginationInnerInterceptor 分页插件。
-
-### 坑 3：依赖用错版本
-
-Spring Boot 3 必须用 mybatis-plus-spring-boot3-starter，用老版本会报各种兼容错误。
-
-### 坑 4：selectList 查不到逻辑删除的数据
-
-正常，@TableLogic 会自动过滤已删除数据。要查已删除的得用自定义 SQL。
+| 易混点 | 区别 |
+|--------|------|
+| **MyBatis vs MyBatis-Plus** | MyBatis 是手写 SQL 的 ORM；MyBatis-Plus 是它的增强（通用 CRUD + 条件构造器）。 |
+| **QueryWrapper vs LambdaQueryWrapper** | 前者用字符串字段名；后者用方法引用（类型安全）。 |
+| **一级缓存 vs 二级缓存** | 一级 SqlSession 级（默认开）；二级 Mapper 级（默认关，慎用）。 |
 
 ## 灵魂拷问
 
-1. 继承 BaseMapper 后要写 SQL 吗？自动获得哪些方法？
-2. LambdaQueryWrapper 的 eq/gt 分别是什么？为什么比字符串安全？
-3. 分页要配什么？怎么拿当前页和总数？
-4. 逻辑删除怎么实现？deleteById 实际执行什么？
-5. 复杂 SQL（多表 JOIN）用什么写？
+**Q1：MyBatis-Plus 都帮我写好了，还要会手写 SQL 吗？**
+
+要。MyBatis-Plus 的通用 CRUD 只能覆盖**单表**场景；多表 join、复杂统计、性能优化的 SQL，还是要手写（XML 或注解）。**MyBatis-Plus 是"省掉 90% 的重复"，不是"替代 SQL 能力"。**
+
+**Q2：为什么二级缓存默认关闭、生产慎用？**
+
+因为缓存会带来**脏读**——线程 A 查了数据缓存在二级缓存，线程 B 改了数据库，线程 A 再查拿到的还是旧缓存。**跨会话的缓存一致性很难保证，所以生产通常用 Redis 做缓存（可控、可失效），而不是 MyBatis 二级缓存。**
+
+**Q3：LambdaQueryWrapper 为什么比 QueryWrapper 好？**
+
+因为字段用方法引用（`User::getName`），改字段名时编译器直接报错；而 QueryWrapper 用字符串（`"name"`），字段名写错了只有运行时执行 SQL 才炸。**类型安全 = 把错误从运行时提前到编译期。**
+
+**Q4：为什么分页要单独配插件？**
+
+因为 MyBatis-Plus 的通用 CRUD 不知道"分页"要拦截哪些 SQL。分页插件是一个拦截器，截获查询 SQL，自动拼上 `LIMIT` 和查总数的逻辑。**不配插件，`selectPage` 不会真正分页。**
+
+## 最佳实践
+
+**DO ✅**
+
+- 单表用 BaseMapper，复杂查询手写 SQL。
+- 条件构造器用 LambdaQueryWrapper。
+- 分页配插件，二级缓存慎用。
+
+**DON'T ❌**
+
+- 不要为了显示技术手写单表 CRUD。
+- 不要用 QueryWrapper 拼字符串字段名（容易写错）。
+- 不要依赖二级缓存保证一致性。
+
+## 代码实战
+
+电商商品模块：MyBatis-Plus 完整使用。
+
+```java
+// Product.java —— 实体（@TableName 对应表）
+@TableName("product")
+public class Product {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private String name;
+    private BigDecimal price;
+    private Long categoryId;
+    // getter/setter
+}
+```
+
+```java
+// ProductMapper.java —— 继承 BaseMapper，单表 CRUD 全有
+@Mapper
+public interface ProductMapper extends BaseMapper<Product> {}
+```
+
+```java
+// ProductService.java —— 条件构造器查询
+@Service
+public class ProductService {
+    private final ProductMapper productMapper;
+
+    public List<Product> listByCategory(Long categoryId, String keyword) {
+        LambdaQueryWrapper<Product> qw = new LambdaQueryWrapper<>();
+        qw.eq(categoryId != null, Product::getCategoryId, categoryId)  // 条件为 true 才拼接
+          .like(keyword != null, Product::getName, keyword);
+        return productMapper.selectList(qw);
+    }
+
+    public Page<Product> page(int pageNum, int pageSize) {
+        return productMapper.selectPage(new Page<>(pageNum, pageSize), null);
+    }
+}
+```
+
+## 实操练习
+
+1. 给商品模块接入 MyBatis-Plus，实现单表 CRUD。
+2. 用 LambdaQueryWrapper 实现按分类 + 关键词查询。
+3. 配分页插件，实现分页查询。
+
+**验收标准：**
+
+- [ ] 单表 CRUD 不用写 SQL 就能用
+- [ ] 条件查询用 LambdaQueryWrapper，字段用方法引用
+- [ ] 分页查询真正返回分页结果（不是全量数据）
+
+## 踩坑与排障
+
+**坑 1：分页不生效，查出来是全量**
+
+- **症状**：调 selectPage，结果返回所有数据。
+- **根因**：没配 PaginationInnerInterceptor 插件。
+- **修复**：配 MybatisPlusInterceptor + PaginationInnerInterceptor。
+
+**坑 2：改字段名后 SQL 报错，但编译不报**
+
+- **症状**：数据库报"字段不存在"，但代码编译通过。
+- **根因**：用了 QueryWrapper 拼字符串字段名。
+- **修复**：改用 LambdaQueryWrapper（方法引用，编译期就能发现字段名错了）。
+
+**坑 3：MyBatis 一级缓存导致脏读**
+
+- **症状**：同一事务里查到的数据和数据库不一致。
+- **根因**：一级缓存（SqlSession 级）缓存了旧数据。
+- **修复**：理解一级缓存作用域；需要最新数据时清理缓存或重新查询。
 
 ## 本章小结
 
-- Entity（@TableName）映射表，Mapper 继承 BaseMapper 获得免费 CRUD。
-- LambdaQueryWrapper 链式构造条件，方法引用指定字段。
-- 分页要配 PaginationInnerInterceptor，用 Page 对象拿数据。
-- @TableLogic 实现逻辑删除。
-- 复杂 SQL 用 @Select 或 XML。
+- MyBatis 是手写 SQL 的 ORM；MyBatis-Plus 提供通用 CRUD + 条件构造器。
+- LambdaQueryWrapper 类型安全，改字段编译期报错。
+- 分页要配插件；二级缓存慎用（脏读风险）。
 
-## 练习（配合 labs）
-
-跑 labs/ch12-MyBatis-Plus/，看 Entity + Mapper 代码。
-
-练习：给用户系统加一个「按名字模糊搜索 + 分页」的接口，用 LambdaQueryWrapper 和 Page 实现。
-
-下一章 → [第 13 章：Redis 缓存与分布式锁](/03-数据层/03-Redis缓存与分布式锁)
+**它在开发链上的位置**：数据层用 MyBatis-Plus 后，单表 CRUD 几乎零代码，你把精力花在复杂查询和业务逻辑上。

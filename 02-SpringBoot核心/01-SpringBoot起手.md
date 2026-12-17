@@ -1,256 +1,212 @@
-# 第6章：Spring Boot 起手与第一个接口
-
-> 从这一章开始，我们用「**用户管理系统**」作为主线项目，逐章长肉。这一节先把项目骨架搭起来，跑通第一个接口。
+# 第6章：Spring Boot 起手与自动配置
 
 ## 场景引入
 
-你要做一个「用户管理系统」，第一件事不是写业务，而是**先把项目跑起来、能响应一个 HTTP 请求**。这就像前端写项目前先 `npm create vite` 跑通 Hello World——确认环境、脚手架、启动链路都通，再往上堆功能。
+你写了一个 Spring Boot 项目，主类上就一个 `@SpringBootApplication`，pom 里加了个 `spring-boot-starter-web`，居然直接就能跑起来一个 Web 服务。而十年前用传统 Spring，光配置 XML、配置 DispatcherServlet、配置数据源就要写几百行。
 
-这一节你会得到一个：
+**Spring Boot 到底替你做了什么？为什么几行代码就能跑？** 如果你只会"照着跑"而不懂背后的**自动配置机制**，一旦遇到"某个自动配置不生效""Bean 冲突""加了依赖没反应"这类问题，就只能干瞪眼。
 
-- 能启动的 Spring Boot 项目
-- 一个返回 JSON 的 `/hello` 接口
-- 一个能按路径参数返回数据的 `/users/{id}` 接口
+## 核心概念
 
-## 前置准备
+### 一句话说清它解决什么问题
 
-开始前确认三样东西（之前环境篇都装好了）：
+**Spring Boot 解决"Spring 配置繁琐"的问题——靠「自动配置 + 约定优于配置」，把几百行 XML 压缩成一个注解。**
 
-| 项 | 检查命令 | 预期 |
-|---|---|---|
-| JDK 21 | `java -version` | openjdk 21 |
-| Maven | `mvn -version` | 3.x（IDEA 内置也行） |
-| 阿里云镜像 | `cat ~/.m2/settings.xml` | 有 mirror 配置 |
+### 通俗理解
 
-## 核心概念：Spring Boot 是什么
+把传统 Spring 想象成"毛坯房"：水电、墙、门全要你自己装（写配置）。Spring Boot 是"精装房"：你一拎包入住，它已经按**最常见的默认方案**把什么都装好了——但只要你不满意，随时可以改掉默认（这就是"约定优于配置"，你可以覆盖约定）。
 
-### 直觉理解
+### 深入原理（机制级）
 
-Spring Boot 是「**把 Spring 生态一键装配好的快速开发框架**」。你不用手动配置一堆 XML、不用自己装 Tomcat，引入一个 starter 依赖，它就自动帮你把 Web 服务、依赖注入、配置解析全都配好。
-
-### 前端类比
-
-| 前端你熟的 | Spring Boot |
-|---|---|
-| `create-react-app` / `nest new` | Spring Initializr（start.spring.io） |
-| npm 依赖 | Maven 依赖（pom.xml） |
-| Express / NestJS | Spring Boot |
-| Node 内置服务器 | 内嵌 Tomcat |
-| 入口 main.ts | `@SpringBootApplication` 的 main 方法 |
-
-### 三个关键注解（这一节的核心）
+#### 1. @SpringBootApplication 其实是三个注解合体
 
 ```java
-@SpringBootApplication      // ① 总开关：开启自动配置 + 组件扫描 + 配置类
-public class UserSystemApplication {
+@SpringBootApplication
+public class MallApplication {
     public static void main(String[] args) {
-        SpringApplication.run(UserSystemApplication.class, args);  // ② 启动
+        SpringApplication.run(MallApplication.class, args);
     }
 }
 ```
 
-`@SpringBootApplication` 其实是三个注解的「合体」：
-
-| 组成 | 作用 |
-|---|---|
-| `@Configuration` | 标记「这是一个配置类」 |
-| `@EnableAutoConfiguration` | 开启自动配置（根据依赖自动装配，如引入了 web 就配好 Tomcat） |
-| `@ComponentScan` | 扫描本包及子包下所有 `@Component` 等注解的类，注册成 Bean |
-
-## 手把手实操：建项目 + 第一个接口
-
-### 第 1 步：用 IDEA 建项目
-
-1. IDEA 欢迎页 → **New Project**
-2. 左侧选 **Spring Initializr**，填：
-
-| 选项 | 填什么 |
-|---|---|
-| Language | Java |
-| Type | Maven |
-| Group | `com.example` |
-| Artifact | `user-management-system` |
-| Package name | `com.example.usermanage` |
-| JDK | 21 |
-
-3. **Next** → 选依赖：勾 **Spring Web** 和 **Lombok**（其余后面再加）
-4. **Create**，等 IDEA 下载依赖、生成项目
-
-### 第 2 步：看生成的项目结构
-
-```
-user-management-system/
-├── pom.xml                          ← 依赖清单（下面详解）
-└── src/
-    ├── main/
-    │   ├── java/com/example/usermanage/
-    │   │   └── UserSystemApplication.java   ← 入口
-    │   └── resources/
-    │       └── application.properties      ← 配置文件（后面会改成 yml）
-    └── test/java/.../
-```
-
-### 第 3 步：看懂 pom.xml
-
-打开 pom.xml，重点看这几块：
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<project ...>
-    <!-- 继承 Spring Boot 官方父工程，统一管理所有依赖的版本号 -->
-    <parent>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.4.0</version>
-    </parent>
-
-    <groupId>com.example</groupId>
-    <artifactId>user-management-system</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
-
-    <properties>
-        <java.version>21</java.version>        <!-- 用 Java 21 编译 -->
-    </properties>
-
-    <dependencies>
-        <!-- Web 启动器：内置 Tomcat + Spring MVC，做接口靠它 -->
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
-        </dependency>
-
-        <!-- Lombok：@Data 等注解自动生成 getter/setter -->
-        <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <optional>true</optional>
-        </dependency>
-    </dependencies>
-</project>
-```
-
-**关键概念：starter（启动器）**——`spring-boot-starter-web` 这一个依赖，会连带引入 Tomcat、Spring MVC、JSON 序列化等一整套做 Web 需要的东西。starter 就是「一包全包」的依赖集合，省得你一个个手动配。
-
-### 第 4 步：写第一个接口
-
-在 `com.example.usermanage` 包下新建一个 `HelloController`：
+这个注解展开是三个：
 
 ```java
-package com.example.usermanage;
+@SpringBootConfiguration   // ① 标记"这是个配置类"（本质就是 @Configuration）
+@EnableAutoConfiguration   // ② 开启自动配置（核心）
+@ComponentScan             // ③ 组件扫描：扫描当前包及子包，把 @Component/@Service 等注册成 Bean
+```
 
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RestController;
+三个各自干的事：
 
-import java.util.Map;
+| 注解 | 作用 |
+|------|------|
+| `@SpringBootConfiguration` | 告诉 Spring"这个类是配置类" |
+| `@EnableAutoConfiguration` | **开启自动配置**（下面细讲） |
+| `@ComponentScan` | 扫描你写的 `@Service`、`@Controller` 等，注册成 Bean |
 
-@RestController                        // ① 标记这是 REST 接口类，返回 JSON
-public class HelloController {
+#### 2. 自动配置的机制：一个"自动装配清单"
 
-    @GetMapping("/hello")             // ② 处理 GET /hello 请求
-    public String hello() {
-        return "Hello, 用户管理系统";
-    }
+`@EnableAutoConfiguration` 背后是一条链：
 
-    @GetMapping("/users/{id}")        // ③ 路径参数：{id} 是占位符
-    public Map<String, Object> getUser(@PathVariable Long id) {
-        return Map.of("id", id, "name", "牛马");   // 返回 Map，自动转 JSON
-    }
+```text
+@EnableAutoConfiguration
+  → @Import(AutoConfigurationImportSelector.class)   // 导入一个"选择器"
+      → 读取 META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+          → 得到几百个"自动配置类"的名单
+              → 每个自动配置类上用 @ConditionalOnXxx 判断"要不要生效"
+```
+
+关键机制：Spring Boot 的 jar 包里，每个 starter（如 `spring-boot-starter-web`、`mybatis-spring-boot-starter`）都带一个 `AutoConfiguration.imports` 文件，里面列着"我这个 starter 提供哪些自动配置类"。Spring Boot 启动时把所有 starter 的清单合并，逐个加载。
+
+#### 3. 条件注解：决定"这个自动配置到底生不生效"
+
+自动配置类不会全部生效，而是靠**条件注解**按需启用：
+
+| 条件注解 | 含义 |
+|---------|------|
+| `@ConditionalOnClass` | 类路径上**有**某个类才生效 |
+| `@ConditionalOnMissingBean` | 容器里**没有**某个 Bean 才生效（不抢你手动配的） |
+| `@ConditionalOnProperty` | 配置里有某个属性才生效 |
+| `@ConditionalOnBean` | 容器里**有**某个 Bean 才生效 |
+
+举个真实的例子——**数据源自动配置**：
+
+```java
+@Configuration
+@ConditionalOnClass({ DataSource.class })              // 有 DataSource 类才配
+@ConditionalOnMissingBean(DataSource.class)            // 你没手动配 DataSource 才自动配
+public class DataSourceAutoConfiguration {
+    // 自动创建数据源 Bean
 }
 ```
 
-逐行解释：
+翻译成人话：**"如果你引了 JDBC 的依赖（有 DataSource 类），而且你自己没配数据源（没有 DataSource Bean），那我就自动帮你配一个。"** 这就是"自动配置不抢你的活"的机制——`@ConditionalOnMissingBean` 保证你手动配了，自动配置就退让。
 
-- `@RestController` = `@Controller` + `@ResponseBody`，意思是「这个类的方法返回值直接作为 HTTP 响应体（JSON），而不是跳页面」
-- `@GetMapping("/hello")` 把 `GET /hello` 请求映射到 `hello()` 方法
-- `@PathVariable Long id` 把 URL 里的 `{id}` 取出来、转成 `Long` 类型传给方法
-- 返回 `Map`，Spring 自动用 Jackson 序列化成 JSON 字符串
+#### 4. 启动流程：SpringApplication.run 做了什么
 
-## 运行验证
-
-### 启动项目
-
-点 IDEA 里 `UserSystemApplication` 类旁边的绿色 ▶，或点顶部工具栏的 Run 按钮。控制台会打印一堆日志，看到这一行就说明启动成功了：
-
-```
-Tomcat started on port 8080 (http) with context path ''
-Started UserSystemApplication in 2.5 seconds
+```text
+SpringApplication.run(...)
+  1. 准备 Environment（读 application.yml、环境变量）
+  2. 创建 ApplicationContext（IOC 容器）
+  3. 刷新容器：
+     - 加载自动配置类 + 组件扫描
+     - 实例化所有 Bean（依赖注入）
+  4. 启动内嵌 Tomcat
+  5. 就绪，开始接收请求
 ```
 
-### 验证接口
+关键机制：**内嵌 Tomcat 也是自动配置的功劳**——`spring-boot-starter-web` 里有 `ServletWebServerFactoryAutoConfiguration`，自动帮你把 Tomcat 配好、端口读 `server.port`。
 
-浏览器打开（或终端 curl）：
+### 行业最佳实践怎么用
 
-```bash
-curl http://localhost:8080/hello
-# 输出：Hello, 用户管理系统
+- **依赖用 starter，别自己乱拼**：starter 就是"把一组相关依赖打包 + 提供自动配置"，用 `spring-boot-starter-xxx` 是标准做法。
+- **要覆盖默认配置，用 `@ConditionalOnMissingBean` 的退让机制**：自己手动 `@Bean` 一个，自动配置就会让位，不需要去"关掉"自动配置。
+- **排除不想要的自动配置**：`@SpringBootApplication(exclude = DataSourceAutoConfiguration.class)`，而不是删依赖。
+- **理解"约定优于配置"**：默认配置是为了"少写"，不是"锁死"——你随时能覆盖。
 
-curl http://localhost:8080/users/123
-# 输出：{"id":123,"name":"牛马"}
-```
+## 概念辨析
 
-看到这些，说明「项目 → 启动 → 路由 → 返回 JSON」整条链路全通了。
-
-## 深入原理：请求是怎么走到你方法的
-
-一次 `GET /hello` 请求，背后经历了：
-
-```
-浏览器 → 内嵌 Tomcat(8080) → DispatcherServlet → HandlerMapping
-        → 找到 @GetMapping("/hello") 的 hello() 方法 → 执行 → 返回值转 JSON → 响应
-```
-
-- **内嵌 Tomcat**：不用单独部署服务器，`main` 方法一跑，8080 端口就有服务了
-- **DispatcherServlet**：Spring MVC 的「前台」，所有请求都先经过它，由它分发给对应的 Controller 方法
-- **HandlerMapping**：把「URL → 方法」的映射关系登记起来，请求来了按 URL 找方法
-
-## 常见坑与报错
-
-### 坑 1：端口被占用
-
-```
-Web server failed to start. Port 8080 was already in use.
-```
-
-解决：换端口（application.properties 加 `server.port=8081`），或杀掉占用进程：
-
-```bash
-lsof -i:8080        # 找到 PID
-kill -9 <PID>
-```
-
-### 坑 2：依赖下载慢 / 卡住
-
-Maven 下载依赖慢，多半是没配阿里云镜像。确认 `~/.m2/settings.xml` 里有 mirror 配置（环境篇配过），IDEA 右侧 Maven 面板点刷新。
-
-### 坑 3：`@RestController` 写成了 `@Controller`
-
-`@Controller` 的方法返回字符串时，会当成「视图名」去找页面，导致 404 或报错。做接口一定要用 `@RestController`。
-
-### 坑 4：找不到主类 / 启动报 NoClassDefFoundError
-
-多半是 JDK 没选对。`File → Project Structure → Project SDK` 确认是 21。
+| 易混点 | 区别 |
+|--------|------|
+| **@SpringBootApplication vs @Configuration** | 前者 = 后者 + 自动配置 + 组件扫描，是"全家桶"。 |
+| **自动配置 vs 组件扫描** | 自动配置加载"第三方 starter 提供的 Bean"；组件扫描注册"你自己写的 @Service/@Controller"。 |
+| **@ConditionalOnMissingBean vs @ConditionalOnClass** | 前者看"容器里有没有 Bean"；后者看"类路径上有没有类"。 |
 
 ## 灵魂拷问
 
-1. `@SpringBootApplication` 是哪三个注解的合体？各自干嘛？
-2. 内嵌 Tomcat 让你少做了什么？对照前端是什么？
-3. `@RestController` 和 `@Controller` 的区别？
-4. `spring-boot-starter-web` 这一个依赖，连带引入了哪些东西？
-5. 一个 GET 请求从进来到返回，经过了哪几个环节？
+**Q1：为什么加了 `spring-boot-starter-web` 就能起 Web 服务，什么都不用配？**
+
+因为 starter 带了三样东西：① 依赖（Tomcat、SpringMVC）② 自动配置类（`ServletWebServerFactoryAutoConfiguration` 配好 Tomcat、`DispatcherServletAutoConfiguration` 配好 DispatcherServlet）③ 默认配置（端口 8080 等）。**"零配置"的本质是"starter 把配置写好了，按条件自动启用"。**
+
+**Q2：自动配置会不会"抢"走你手动配的 Bean？**
+
+不会，因为自动配置类上都有 `@ConditionalOnMissingBean`——你手动 `@Bean` 了，它就检测到"已经有这个 Bean 了"，自动退让。**这是自动配置的核心安全机制：手动优先于自动。**
+
+**Q3：为什么我加了某个依赖，自动配置却没生效？**
+
+大概率是条件注解没满足——最常见的是 `@ConditionalOnClass` 没满足（依赖没真正引入，或版本冲突类名对不上）。**排查自动配置问题，第一件事是看它的条件注解，以及 `AutoConfiguration.imports` 里有没有它。**
+
+**Q4：怎么知道"当前生效了哪些自动配置"？**
+
+启动时加 `--debug` 参数（或 `debug: true`），日志里会打印"自动配置报告"——哪些生效了、哪些没生效、为什么没生效（条件没满足）。**这是排查自动配置问题的第一利器。**
+
+## 最佳实践
+
+**DO ✅**
+
+- 依赖用官方 starter；要覆盖默认配置就自己 @Bean（利用 @ConditionalOnMissingBean 退让）。
+- 排查自动配置问题先开 `--debug` 看报告。
+- 排除自动配置用 `exclude`，不删依赖。
+
+**DON'T ❌**
+
+- 不要一上来就关自动配置（先理解它帮你做了什么）。
+- 不要手动 @Bean 覆盖后又抱怨"配置没生效"（要理解优先级）。
+- 不要把主类放在根包外（@ComponentScan 默认扫主类所在包，放错就扫不到 Bean）。
+
+## 代码实战
+
+电商项目起步：主类 + 一个接口 + 覆盖默认端口。
+
+```java
+// MallApplication.java
+@SpringBootApplication
+public class MallApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(MallApplication.class, args);
+    }
+}
+```
+
+```java
+// ProductController.java
+@RestController
+public class ProductController {
+    @GetMapping("/products")
+    public String list() {
+        return "商品列表";
+    }
+}
+```
+
+```yaml
+# application.yml —— 覆盖默认端口（约定优于配置）
+server:
+  port: 8081
+```
+
+## 实操练习
+
+1. 用 Spring Initializr 建一个项目，跑通第一个接口。
+2. 用 `--debug` 启动，在日志里找到"自动配置报告"，数一数生效了多少个自动配置类。
+3. 手动 @Bean 一个 DataSource，验证自动配置的退让机制。
+
+**验收标准：**
+
+- [ ] `mvn spring-boot:run` 能启动，访问 `/products` 返回内容
+- [ ] 能说出 @SpringBootApplication 的三个注解各干什么
+- [ ] 能在 debug 日志里找到某个"没生效的自动配置"和它没生效的原因
+- [ ] 改 `server.port` 能改端口（理解约定优于配置）
+
+## 踩坑与排障
+
+**坑 1：主类放在子包，结果扫描不到 Bean**
+
+- **症状**：写了 @Service，启动不报错，但注入时 `NoSuchBeanDefinitionException`。
+- **根因**：@ComponentScan 默认扫描"主类所在包及子包"，主类放在 `com.example.mall` 根包，但 @Service 在 `com.example.other` 包，扫不到。
+- **修复**：主类放根包（`com.example`），或用 `@ComponentScan("com.example")` 显式指定扫描包。
+
+**坑 2：加了依赖但自动配置没生效**
+
+- **症状**：引了 mybatis starter，但 mapper 没被扫描，或数据源没配。
+- **根因**：条件注解没满足（依赖没真正进来/版本不对），或自动配置被 `exclude` 了。
+- **修复**：`--debug` 看自动配置报告，定位是"条件没满足"还是"被排除"。
 
 ## 本章小结
 
-- Spring Initializr = Java 界的 create-react-app，一键生成项目骨架。
-- `@SpringBootApplication` = 配置 + 自动配置 + 组件扫描，是启动总开关。
-- `@RestController` + `@GetMapping` 就能写接口，返回对象自动转 JSON。
-- 内嵌 Tomcat 让项目「main 一跑就能访问」，不用单独部署服务器。
-- starter 是「一包全包」的依赖集合。
+- @SpringBootApplication = 配置 + 自动配置 + 组件扫描 三合一。
+- 自动配置 = 读 AutoConfiguration.imports 清单 + 条件注解按需启用 + @ConditionalOnMissingBean 不抢你的 Bean。
+- 排查自动配置问题用 `--debug` 看报告。
 
-## 练习（配合 labs）
-
-跑通本节的 labs：`labs/ch06-SpringBoot起手/` 里有完整的 `pom.xml` + 入口类 + HelloController。
-
-练习：在 HelloController 里再加一个 `GET /users` 接口，返回一个用户列表（List），验证 JSON 数组返回。
-
-下一章 → [第 7 章：依赖注入 IOC](/02-SpringBoot核心/02-依赖注入IOC)
+**它在开发链上的位置**：这一章是 Spring Boot 的"地基"——后面的 IOC、三层架构、数据层，全都建立在这个自动装配起来的容器之上。

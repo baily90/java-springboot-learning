@@ -1,274 +1,213 @@
 # 第14章：登录鉴权与 RBAC 权限
 
-> 每个业务系统都要「登录 + 权限」。这一节给用户系统加 JWT 登录鉴权，并讲清 RBAC 权限模型。
-
 ## 场景引入
 
-用户系统现在谁都能访问接口。真实系统必须：
+用户的密码你一开始存明文，数据库一泄露，全平台账号裸奔。改成哈希后，又要解决"登录态怎么维持"——每个请求都带账号密码？那接口多了得疯。最后还要解决"谁能干什么"——普通用户能看订单不能删商品，管理员能删商品。
 
-- 登录后才能访问（鉴权）
-- 不同用户看到不同功能（权限）
-- 比如「管理员能删用户，普通用户只能看」
-
-这一节解决「你是谁」（鉴权）和「你能干什么」（权限）两件事。
+这一章讲三件事：**密码怎么存（哈希）、登录态怎么维持（JWT）、权限怎么控（RBAC）**。
 
 ## 核心概念
 
-### JWT 是什么
+### 一句话说清它解决什么问题
 
-**JWT（JSON Web Token）= 一段签名的字符串**，登录后发给前端，之后每次请求带上它证明「我是谁」。
+**鉴权解决"你是谁"（认证）和"你能干什么"（授权）——密码安全存储、登录态维持、角色权限控制。**
 
-```
-登录流程：
-1. 前端 POST /login 提交账号密码
-2. 后端验证通过 → 生成 JWT token 返回
-3. 前端存 token，之后每次请求 header 带上
-4. 后端拦截器解析 token → 拿到 userId
-```
+### 通俗理解
 
-### RBAC 权限模型
+- 认证 = 门禁刷卡：确认"你是谁"。
+- 授权 = 门禁看权限：确认"你能不能进这个房间"。
+- 密码哈希 = 存"指纹"不存"密码本身"，泄露了也还原不出。
 
-**RBAC（Role-Based Access Control）= 用户-角色-权限**，业务系统权限的事实标准：
+### 深入原理（机制级）
 
-```
-user（用户）──< user_role >── role（角色）──< role_permission >── permission（权限）
-              用户有哪些角色                角色有哪些权限
-```
+#### 1. 密码哈希：bcrypt
 
-判断逻辑：某用户能不能做某操作 → 查他的角色 → 查角色有没有这个权限。
-
-## 前置准备：加依赖
-
-pom.xml 加 JWT 库（jjwt）：
-
-```xml
-<dependency>
-    <groupId>io.jsonwebtoken</groupId>
-    <artifactId>jjwt-api</artifactId>
-    <version>0.12.6</version>
-</dependency>
-<dependency>
-    <groupId>io.jsonwebtoken</groupId>
-    <artifactId>jjwt-impl</artifactId>
-    <version>0.12.6</version>
-    <scope>runtime</scope>
-</dependency>
-<dependency>
-    <groupId>io.jsonwebtoken</groupId>
-    <artifactId>jjwt-jackson</artifactId>
-    <version>0.12.6</version>
-    <scope>runtime</scope>
-</dependency>
-```
-
-## 手把手实操
-
-### 第 1 步：写 JwtUtil 工具类
+密码永远存哈希，不存明文：
 
 ```java
-package com.example.usermanage.util;
+// 注册：存哈希
+String hash = BCrypt.hashpw(password, BCrypt.gensalt());
+user.setPassword(hash);
 
-import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
-import javax.crypto.SecretKey;
-import java.nio.charset.StandardCharsets;
-import java.util.Date;
-
-public class JwtUtil {
-
-    // 密钥（生产环境要放配置里，且要足够长）
-    private static final String SECRET = "your-secret-key-please-change-me-1234567890";
-    private static final long EXPIRE_MS = 3600_000;   // 1 小时
-
-    private static SecretKey key() {
-        return Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
-    }
-
-    // 生成 token
-    public static String generate(Long userId) {
-        return Jwts.builder()
-            .subject(String.valueOf(userId))
-            .expiration(new Date(System.currentTimeMillis() + EXPIRE_MS))
-            .signWith(key())
-            .compact();
-    }
-
-    // 解析 token，返回 userId（无效返回 null）
-    public static Long parse(String token) {
-        try {
-            Claims claims = Jwts.parser()
-                .verifyWith(key())
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
-            return Long.parseLong(claims.getSubject());
-        } catch (Exception e) {
-            return null;   // token 无效或过期
-        }
-    }
-}
+// 登录：比对
+boolean ok = BCrypt.checkpw(inputPassword, user.getPassword());
 ```
 
-### 第 2 步：写登录接口
+关键机制：哈希**单向不可逆**，且 bcrypt 带**盐（salt）**——两个用户密码相同，哈希结果也不同，无法用"彩虹表"批量破解。**存哈希不是"更安全"，是"泄露后损失可控"。**
 
-```java
-@RestController
-public class AuthController {
+#### 2. JWT 登录态
 
-    private final UserService userService;
-    public AuthController(UserService userService) { this.userService = userService; }
+JWT 是三段 base64 编码的令牌：
 
-    @PostMapping("/login")
-    public Result<String> login(@RequestBody LoginRequest req) {
-        // 1. 验证账号密码（真实项目要查库比对，且密码要加密存储）
-        User user = userService.findByUsername(req.getUsername());
-        if (user == null || !user.getPassword().equals(req.getPassword())) {
-            return Result.error(401, "账号或密码错误");
-        }
-        // 2. 生成 token
-        String token = JwtUtil.generate(user.getId());
-        return Result.ok(token);
-    }
-}
+```text
+header.payload.signature
 ```
 
-### 第 3 步：写拦截器校验 token
+```java
+// 登录成功，签发 JWT
+String token = JWT.create()
+    .withClaim("userId", user.getId())
+    .withClaim("role", user.getRole())
+    .withExpiresAt(new Date(System.currentTimeMillis() + 15 * 60 * 1000))  // 15 分钟
+    .sign(Algorithm.HMAC256(secret));
+
+// 后续请求带 token，服务端验证
+DecodedJWT jwt = JWT.require(Algorithm.HMAC256(secret)).build().verify(token);
+```
+
+关键机制：**JWT 无状态**——服务端不存 session，靠签名验证 token 没被篡改、用过期时间判断是否失效。代价是"发出去收不回"（改密码后旧 token 在过期前仍有效）。**payload 是明文的（base64 只是编码不是加密），不能放敏感信息。**
+
+#### 3. 拦截器做鉴权
+
+JWT 验证放在**拦截器**里（Spring MVC 的 HandlerInterceptor），每个请求进来先验证：
 
 ```java
-package com.example.usermanage.interceptor;
-
-import com.example.usermanage.util.JwtUtil;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.web.servlet.HandlerInterceptor;
-
 public class AuthInterceptor implements HandlerInterceptor {
-
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        String token = request.getHeader("Authorization");   // 从 header 拿 token
-        Long userId = JwtUtil.parse(token);
-        if (userId == null) {
-            response.setStatus(401);   // 未登录，拦截
+        String token = request.getHeader("Authorization");
+        if (token == null) {
+            response.setStatus(401);
+            return false;   // 拦截，不放行
+        }
+        try {
+            DecodedJWT jwt = JWT.require(Algorithm.HMAC256(secret)).build().verify(token);
+            request.setAttribute("userId", jwt.getClaim("userId").asLong());
+            return true;    // 放行
+        } catch (Exception e) {
+            response.setStatus(401);
             return false;
         }
-        // 把 userId 放进请求上下文，后续接口用
-        request.setAttribute("userId", userId);
-        return true;
     }
 }
 ```
 
-注册拦截器：
+关键机制：**拦截器在 Controller 之前执行**，验证通过才放行，验证失败直接返回 401。这就是"登录态维持"落地——每个请求带 token，拦截器统一验证。
+
+#### 4. RBAC 权限模型
+
+RBAC：**用户 → 角色 → 权限**，不直接给用户授权，而是给角色授权。
+
+```text
+张三（用户）── 属于 ──> admin（角色）── 拥有 ──> product:delete（权限）
+```
 
 ```java
-@Configuration
-public class WebConfig implements WebMvcConfigurer {
-    @Override
-    public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new AuthInterceptor())
-            .addPathPatterns("/**")
-            .excludePathPatterns("/login");  // 登录接口放行
-    }
-}
+// 接口标注需要的角色
+@PreAuthorize("hasRole('admin')")   // 或自定义注解 @RequireRole("admin")
+@DeleteMapping("/products/{id}")
+public Result<Void> delete(@PathVariable Long id) { }
 ```
 
-### 第 4 步：接口里拿当前用户
+关键机制：**角色是权限的"中间层"**——新增用户只需分配角色，不用逐个配权限。权限判断集中在拦截器/注解，业务代码里不写 if。
 
-拦截器把 userId 放进了 request，接口里可以取出来：
+### 行业最佳实践怎么用
 
-```java
-@GetMapping("/me")
-public Result<Long> me(HttpServletRequest request) {
-    Long userId = (Long) request.getAttribute("userId");
-    return Result.ok(userId);
-}
-```
+- **密码 bcrypt 哈希**（成本因子 10~12），绝不存明文/可逆加密。
+- **JWT 短过期 + 双 token**（access 短 + refresh 长），refresh 轮换。
+- **权限判断集中**（注解/拦截器），业务代码零 if。
+- **资源归属校验**（只能操作自己的数据）——这是 RBAC 覆盖不到、最容易漏的越权漏洞。
 
-## 深入原理
+## 概念辨析
 
-### RBAC 五张表
-
-```sql
--- 用户表
-CREATE TABLE user (id BIGINT PRIMARY KEY AUTO_INCREMENT, username VARCHAR(50), password VARCHAR(100), ...);
-
--- 角色表
-CREATE TABLE role (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(50), code VARCHAR(50));
-
--- 权限表
-CREATE TABLE permission (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(50), code VARCHAR(50));
-
--- 用户-角色关联表
-CREATE TABLE user_role (user_id BIGINT, role_id BIGINT);
-
--- 角色-权限关联表
-CREATE TABLE role_permission (role_id BIGINT, permission_id BIGINT);
-```
-
-判断「某用户能否删用户」：查他的角色 → 查角色有没有 user:delete 权限。
-
-### 密码不能明文存储
-
-登录里比对密码，真实项目绝不能存明文。要用 BCrypt 加盐哈希：
-
-```java
-// 存：注册时把密码哈希后存储
-// 查：登录时用 BCrypt 比对
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-
-BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
-String hashed = encoder.encode("明文密码");          // 存这个
-boolean match = encoder.matches("明文密码", hashed);  // 登录时比对
-```
-
-（需要引入 spring-security-crypto 依赖）
-
-### 前端权限 vs 后端鉴权
-
-- 前端隐藏按钮/菜单 → 只是体验，可被绕过
-- 后端每个接口鉴权 → 真正的安全边界
-
-所以「前端做体验，后端做强制鉴权」，缺一不可。
-
-## 常见坑与报错
-
-### 坑 1：token 过期后接口全 401
-
-token 有有效期，过期要重新登录。实际项目用「短期 access token + 刷新 token」机制，避免频繁登录。
-
-### 坑 2：token 放 query 参数泄露
-
-token 应该放 Authorization 头，别放 URL（URL 会进日志、历史记录）。
-
-### 坑 3：拦截器放行了登录，但忘了放行健康检查等接口
-
-登录、健康检查、静态资源这些要 excludePathPatterns 放行，否则全被拦。
-
-### 坑 4：JWT 密钥太短或写死在代码
-
-密钥要足够长（HS256 要求至少 32 字节），且放配置里，别硬编码。
+| 易混点 | 区别 |
+|--------|------|
+| **认证 vs 授权** | 认证="你是谁"（先）；授权="你能干什么"（后）。 |
+| **哈希 vs 加密** | 哈希单向不可逆（存密码）；加密双向可逆。 |
+| **JWT vs Session** | JWT 无状态、可水平扩展但难吊销；Session 有状态、可吊销但难扩展。 |
+| **过滤器 vs 拦截器** | 过滤器在 Servlet 层（最外层）；拦截器在 Spring MVC 层（能拿到 handler）。 |
 
 ## 灵魂拷问
 
-1. JWT 解决什么问题？登录流程是怎样的？
-2. token 每次请求放在哪？为什么不能放 URL？
-3. RBAC 的核心是哪几张表？
-4. 密码为什么不能明文存？BCrypt 干嘛的？
-5. 前端权限和后端鉴权的关系？哪个是安全边界？
+**Q1：为什么密码不能明文存，也不能用可逆加密？**
+
+因为数据库泄露是"必然会发生"的风险。明文/可逆加密泄露后密码全部可还原；bcrypt 带盐哈希泄露后只能暴力破解，成本高到不可行。**存哈希 = 泄露后损失可控。**
+
+**Q2：JWT 无状态是优点还是缺点？**
+
+都是。优点：服务端不存 session，天然水平扩展；缺点：发出去收不回（改密码后旧 token 仍有效）。**用"短 access + 轮换 refresh"对冲——access 短到泄露影响小，refresh 轮换能及时作废。**
+
+**Q3：为什么"只能看自己的订单"这类规则，RBAC 覆盖不了？**
+
+因为 RBAC 只有"角色"维度，回答"admin 能不能看订单"，回答不了"张三能不能看李四的订单"。**资源归属校验（order.userId == currentUserId）是防越权漏洞的关键，RBAC 覆盖不到。**
+
+**Q4：为什么权限判断要集中（注解/拦截器），不散在业务代码？**
+
+因为散在业务代码里 = 靠人记得，漏一个就是越权漏洞。集中在拦截器/注解，一处定义、处处生效、可审计。**权限是"横切关注点"，必须集中处理。**
+
+## 最佳实践
+
+**DO ✅**
+
+- 密码 bcrypt 哈希；JWT 短 access + 轮换 refresh。
+- 权限集中在拦截器/注解；资源归属校验（防越权）。
+- 登录接口限流（防暴力破解）。
+
+**DON'T ❌**
+
+- 不要明文/可逆加密存密码。
+- 不要往 JWT payload 放敏感信息（明文）。
+- 不要只做角色判断，漏掉资源归属。
+
+## 代码实战
+
+登录签发 JWT + 拦截器鉴权 + RBAC：
+
+```java
+// 登录
+@Service
+public class AuthService {
+    public String login(String email, String password) {
+        User user = userMapper.selectByEmail(email);
+        if (user == null || !BCrypt.checkpw(password, user.getPassword())) {
+            throw new BusinessException(401, "邮箱或密码错误");
+        }
+        return JWT.create()
+            .withClaim("userId", user.getId())
+            .withClaim("role", user.getRole())
+            .withExpiresAt(new Date(System.currentTimeMillis() + 15 * 60 * 1000))
+            .sign(Algorithm.HMAC256(secret));
+    }
+}
+```
+
+```java
+// 资源归属校验（防越权）
+public Order getOrder(Long orderId, Long currentUserId) {
+    Order order = orderMapper.selectById(orderId);
+    if (order == null) throw new BusinessException(404, "订单不存在");
+    // 管理员或订单归属者才能看
+    if (!"admin".equals(currentUserRole) && !order.getUserId().equals(currentUserId)) {
+        throw new BusinessException(403, "无权访问");
+    }
+    return order;
+}
+```
+
+## 实操练习
+
+1. 实现注册（bcrypt 哈希）和登录（签发 JWT）。
+2. 实现鉴权拦截器 + RBAC 权限。
+3. 给"查看订单"加资源归属校验。
+
+**验收标准：**
+
+- [ ] 数据库存的是 bcrypt 哈希，不是明文
+- [ ] 带 token 能访问，不带返回 401
+- [ ] 普通用户访问别人的订单返回 403（越权被拦）
+
+## 踩坑与排障
+
+**坑：越权漏洞——改 URL 里的 ID 看到别人数据**
+
+- **症状**：用户把 /orders/1 改成 /orders/2，看到别人订单。
+- **根因**：只做了"是否登录"，没做"资源是否属于当前用户"。
+- **修复**：所有"按 ID 取资源"的接口加资源归属校验。
 
 ## 本章小结
 
-- JWT：登录发 token，后续请求带 token，拦截器校验。
-- RBAC：用户-角色-权限，五张表 + 两张关联表。
-- 密码用 BCrypt 加盐哈希，不存明文。
-- 前端权限是体验，后端鉴权是安全边界。
+- 密码 bcrypt 哈希；JWT 维持登录态（无状态、payload 明文）。
+- 鉴权用拦截器；权限用 RBAC（用户→角色→权限）。
+- 资源归属校验是防越权的关键，RBAC 覆盖不到。
 
-## 练习（配合 labs）
-
-跑 labs/ch14-登录鉴权与RBAC权限/，看 JWT + 拦截器代码。
-
-练习：给用户系统加「注销」接口（客户端删 token 即可，服务端无状态）。
-
-下一章 → [第 15 章：分页搜索与 Excel](/04-业务通用能力/02-分页搜索与Excel导入导出)
+**它在开发链上的位置**：鉴权是"入口守门"——拦截器在 Controller 前验证身份，RBAC 决定能进哪些接口，资源归属防越权。
